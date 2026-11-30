@@ -72,7 +72,7 @@ void main() {
     );
 
     expect(report.expenseTotal, 35000);
-    expect(report.expenseByCategory.first.key, 'food');
+    expect(report.nameOf(report.expenseByCategory.first.key), 'food');
     expect(report.expenseByCategory.first.value, 30000);
     expect(report.buckets.length, 31);
     expect(report.buckets[1].expense, 15000); // May 2nd
@@ -271,12 +271,12 @@ void main() {
       currency: Currency.ugx,
     );
 
-    expect(report.incomeByCategory.map((e) => e.key), [
+    expect(report.incomeByCategory.map((e) => report.nameOf(e.key)), [
       'Salary',
       'Rent income',
     ]);
     expect(report.incomeByCategory.first.value, 600000);
-    expect(report.expenseByCategory.single.key, 'food');
+    expect(report.nameOf(report.expenseByCategory.single.key), 'food');
     // Entries hold only counted expense/income rows, newest first.
     expect(report.entries.map((e) => e.tx.id), ['s2', 'r1', 'e1', 's1']);
   });
@@ -295,14 +295,62 @@ void main() {
       currency: Currency.ugx,
     );
 
-    final trend = categoryTrend(report, TxKind.expense, 'food');
+    final trend = categoryTrend(
+      report,
+      seedCategoryId('food', CategoryKind.expense),
+    );
     expect(trend.length, 12);
     expect(trend[0], 1500);
     expect(trend[1], 0);
     expect(trend[2], 2000);
     expect(
-      categoryEntries(report, TxKind.expense, 'food').map((e) => e.tx.id),
+      categoryEntries(
+        report,
+        seedCategoryId('food', CategoryKind.expense),
+      ).map((e) => e.tx.id),
       ['c', 'b', 'a'],
     );
+  });
+
+  test('rolling 12/24-month periods cross year boundaries', () {
+    final anchor = DateTime.utc(2026, 3, 15);
+    final r12 = reportRange(ReportPeriod.last12, anchor);
+    expect(r12.from, DateTime.utc(2025, 4, 1));
+    expect(r12.to, DateTime.utc(2026, 3, 31));
+    final r24 = reportRange(ReportPeriod.last24, anchor);
+    expect(r24.from, DateTime.utc(2024, 4, 1));
+    expect(reportTitle(ReportPeriod.last12, anchor), 'Apr 25 – Mar 26');
+    final back = shiftAnchor(ReportPeriod.last24, anchor, -1);
+    expect(
+      reportRange(ReportPeriod.last24, back).to,
+      DateTime.utc(2024, 3, 31),
+    );
+  });
+
+  test('rolling report buckets by month and compares categories', () async {
+    await addExpense('a', DateTime.utc(2025, 12, 5), 1000);
+    await addExpense('b', DateTime.utc(2026, 1, 9), 3000);
+    await addExpense('c', DateTime.utc(2026, 1, 9), 700, category: 'beer');
+    // The previous 12 months, for the comparison.
+    await addExpense('old', DateTime.utc(2025, 2, 1), 400);
+
+    final report = await computeReport(
+      db: db,
+      ledgerId: personalLedgerId,
+      period: ReportPeriod.last12,
+      anchor: DateTime.utc(2026, 2, 10),
+      currency: Currency.ugx,
+    );
+
+    expect(report.buckets.length, 12);
+    expect(report.buckets.first.label, 'Mar 25');
+    expect(report.buckets[9].label, 'Dec');
+    expect(report.buckets[10].label, 'Jan 26');
+    final food = seedCategoryId('food', CategoryKind.expense);
+    final beer = seedCategoryId('beer', CategoryKind.expense);
+    expect(categoryTrend(report, food).sublist(9), [1000, 3000, 0]);
+    expect(categoriesTotal(report, [food, beer]), 4700);
+    expect(report.prevByCategory?[food], 400);
+    expect(report.prevByCategory?[beer], null);
   });
 }

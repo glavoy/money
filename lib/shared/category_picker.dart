@@ -31,15 +31,39 @@ Future<String?> showCategoryPicker(
     context: context,
     isScrollControlled: true,
     builder: (context) =>
-        _CategoryPickerSheet(selectedId: selectedId, kind: kind),
+        _CategoryPickerSheet(selected: [?selectedId], kind: kind, max: null),
+  );
+}
+
+/// Multi-select variant of [showCategoryPicker]: tick up to [max]
+/// categories. Returns the ids in the order they were picked (empty after
+/// Clear), or null when dismissed.
+Future<List<String>?> showCategoryMultiPicker(
+  BuildContext context, {
+  List<String> selectedIds = const [],
+  String? kind,
+  int max = 4,
+}) {
+  return showModalBottomSheet<List<String>>(
+    context: context,
+    isScrollControlled: true,
+    builder: (context) =>
+        _CategoryPickerSheet(selected: selectedIds, kind: kind, max: max),
   );
 }
 
 class _CategoryPickerSheet extends ConsumerStatefulWidget {
-  const _CategoryPickerSheet({required this.selectedId, required this.kind});
+  const _CategoryPickerSheet({
+    required this.selected,
+    required this.kind,
+    required this.max,
+  });
 
-  final String? selectedId;
+  final List<String> selected;
   final String? kind;
+
+  /// Null for single-select (tap returns immediately).
+  final int? max;
 
   @override
   ConsumerState<_CategoryPickerSheet> createState() =>
@@ -49,11 +73,22 @@ class _CategoryPickerSheet extends ConsumerStatefulWidget {
 class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
   final _search = TextEditingController();
   var _query = '';
+  late final List<String> _picked = [...widget.selected];
+
+  bool get _multi => widget.max != null;
 
   @override
   void dispose() {
     _search.dispose();
     super.dispose();
+  }
+
+  void _toggle(String id) {
+    setState(() {
+      if (!_picked.remove(id) && _picked.length < widget.max!) {
+        _picked.add(id);
+      }
+    });
   }
 
   @override
@@ -71,7 +106,14 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
             (q.isEmpty || c.name.toLowerCase().contains(q)))
           c,
     ], usage);
+    final nameById = {for (final c in categories) c.id: c.name};
     final media = MediaQuery.of(context);
+    final full = _multi && _picked.length >= widget.max!;
+    final singleSelected = _multi ? null : widget.selected.firstOrNull;
+
+    Widget? dot(Category c) => c.color == null
+        ? null
+        : CircleAvatar(radius: 6, backgroundColor: Color(c.color!));
 
     return Padding(
       // Keeps the search box and list above the on-screen keyboard.
@@ -82,6 +124,34 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (_multi)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _picked.isEmpty
+                              ? 'Up to ${widget.max} categories'
+                              : '${[for (final id in _picked) nameById[id] ?? '?'].join(', ')}'
+                                    ' (${_picked.length}/${widget.max})',
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(context, <String>[]),
+                        child: const Text('Clear'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(context, _picked),
+                        child: const Text('Done'),
+                      ),
+                    ],
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                 child: TextField(
@@ -111,30 +181,35 @@ class _CategoryPickerSheetState extends ConsumerState<_CategoryPickerSheet> {
                 child: ListView(
                   shrinkWrap: true,
                   children: [
-                    if (q.isEmpty)
+                    if (!_multi && q.isEmpty)
                       ListTile(
                         title: const Text('All categories'),
-                        selected: widget.selectedId == null,
-                        trailing: widget.selectedId == null
+                        selected: singleSelected == null,
+                        trailing: singleSelected == null
                             ? const Icon(Icons.check)
                             : null,
                         onTap: () => Navigator.pop(context, ''),
                       ),
                     for (final c in ranked)
-                      ListTile(
-                        leading: c.color == null
-                            ? null
-                            : CircleAvatar(
-                                radius: 6,
-                                backgroundColor: Color(c.color!),
-                              ),
-                        title: Text(c.name),
-                        selected: c.id == widget.selectedId,
-                        trailing: c.id == widget.selectedId
-                            ? const Icon(Icons.check)
-                            : null,
-                        onTap: () => Navigator.pop(context, c.id),
-                      ),
+                      if (_multi)
+                        CheckboxListTile(
+                          secondary: dot(c),
+                          title: Text(c.name),
+                          value: _picked.contains(c.id),
+                          // Once full, only ticked rows can change.
+                          enabled: !full || _picked.contains(c.id),
+                          onChanged: (_) => _toggle(c.id),
+                        )
+                      else
+                        ListTile(
+                          leading: dot(c),
+                          title: Text(c.name),
+                          selected: c.id == singleSelected,
+                          trailing: c.id == singleSelected
+                              ? const Icon(Icons.check)
+                              : null,
+                          onTap: () => Navigator.pop(context, c.id),
+                        ),
                     if (ranked.isEmpty)
                       Padding(
                         padding: const EdgeInsets.all(24),

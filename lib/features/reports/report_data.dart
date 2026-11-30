@@ -1,7 +1,18 @@
 import '../../data/database.dart';
 import '../../shared/currency.dart';
 
-enum ReportPeriod { month, quarter, year, all }
+enum ReportPeriod { month, quarter, year, last12, last24, all }
+
+/// Months covered by the rolling periods, or null for calendar periods.
+int? rollingMonths(ReportPeriod period) => switch (period) {
+  ReportPeriod.last12 => 12,
+  ReportPeriod.last24 => 24,
+  _ => null,
+};
+
+/// Key for entries with no category (only possible for imported data), kept
+/// per kind so uncategorised income and spending stay apart.
+String uncategorisedId(String kind) => '~$kind';
 
 /// Which side of the books the report focuses on. [both] is the original
 /// combined view.
@@ -12,12 +23,14 @@ class ReportEntry {
   const ReportEntry({
     required this.tx,
     required this.converted,
-    required this.categoryName,
+    required this.categoryId,
   });
 
   final Transaction tx;
   final double converted;
-  final String categoryName;
+
+  /// The category id, or [uncategorisedId] for its kind.
+  final String categoryId;
 }
 
 class ReportBucket {
@@ -38,10 +51,12 @@ class ReportData {
     required this.expenseByCategory,
     required this.incomeByCategory,
     required this.entries,
+    required this.categoryNames,
     required this.buckets,
     required this.missingRates,
     this.prevExpenseTotal,
     this.prevIncomeTotal,
+    this.prevByCategory,
   });
 
   final DateTime from;
@@ -49,13 +64,20 @@ class ReportData {
   final double expenseTotal;
   final double incomeTotal;
 
-  /// Category name -> converted total, sorted descending.
+  /// Category id -> converted total, sorted descending. Use [nameOf] for
+  /// display: names are only unique within a kind.
   final List<MapEntry<String, double>> expenseByCategory;
   final List<MapEntry<String, double>> incomeByCategory;
 
   /// Every expense/income entry counted in the totals, newest first, for
   /// drilling into one category without another query or FX pass.
   final List<ReportEntry> entries;
+
+  /// Category id -> name, including archived categories.
+  final Map<String, String> categoryNames;
+
+  String nameOf(String categoryId) =>
+      categoryNames[categoryId] ?? 'Uncategorised';
 
   /// Sub-period totals (days of a month, months of a quarter/year,
   /// years of the all-time view).
@@ -68,6 +90,10 @@ class ReportData {
   /// comparisons. Null for the all-time view (there is no previous).
   final double? prevExpenseTotal;
   final double? prevIncomeTotal;
+
+  /// Per-category totals (by id) for the preceding period; null for the
+  /// all-time view.
+  final Map<String, double>? prevByCategory;
 }
 
 ({DateTime from, DateTime to}) reportRange(
@@ -92,6 +118,13 @@ class ReportData {
         from: DateTime.utc(anchor.year, 1, 1),
         to: DateTime.utc(anchor.year, 12, 31),
       );
+    case ReportPeriod.last12:
+    case ReportPeriod.last24:
+      final months = rollingMonths(period)!;
+      return (
+        from: DateTime.utc(anchor.year, anchor.month - months + 1, 1),
+        to: DateTime.utc(anchor.year, anchor.month + 1, 0),
+      );
     case ReportPeriod.all:
       final now = DateTime.now();
       final start = earliest ?? DateTime.utc(now.year);
@@ -110,6 +143,13 @@ DateTime shiftAnchor(ReportPeriod period, DateTime anchor, int delta) {
       return DateTime.utc(anchor.year, anchor.month + 3 * delta, 1);
     case ReportPeriod.year:
       return DateTime.utc(anchor.year + delta, anchor.month, 1);
+    case ReportPeriod.last12:
+    case ReportPeriod.last24:
+      return DateTime.utc(
+        anchor.year,
+        anchor.month + rollingMonths(period)! * delta,
+        1,
+      );
     case ReportPeriod.all:
       return anchor; // The all-time view has nothing to step through.
   }
@@ -138,6 +178,12 @@ String reportTitle(ReportPeriod period, DateTime anchor) {
       return 'Q${(anchor.month - 1) ~/ 3 + 1} ${anchor.year}';
     case ReportPeriod.year:
       return '${anchor.year}';
+    case ReportPeriod.last12:
+    case ReportPeriod.last24:
+      final r = reportRange(period, anchor);
+      String yy(int year) => (year % 100).toString().padLeft(2, '0');
+      return '${_monthNames[r.from.month - 1]} ${yy(r.from.year)} – '
+          '${_monthNames[r.to.month - 1]} ${yy(r.to.year)}';
     case ReportPeriod.all:
       return 'All years';
   }
@@ -169,6 +215,25 @@ List<ReportBucket> _makeBuckets(
         m = DateTime.utc(m.year, m.month + 1, 1);
       }
       return buckets;
+    case ReportPeriod.last12:
+    case ReportPeriod.last24:
+      // Crosses year boundaries, so January (and the first month) carry a
+      // two-digit year: "Jan 26".
+      final buckets = <ReportBucket>[];
+      var m = DateTime.utc(from.year, from.month, 1);
+      while (!m.isAfter(to)) {
+        final name = _monthNames[m.month - 1];
+        final yy = (m.year % 100).toString().padLeft(2, '0');
+        buckets.add(
+          ReportBucket(
+            m.month == 1 || buckets.isEmpty ? '$name $yy' : name,
+            m,
+            DateTime.utc(m.year, m.month + 1, 0),
+          ),
+        );
+        m = DateTime.utc(m.year, m.month + 1, 1);
+      }
+      return buckets;
     case ReportPeriod.all:
       return [
         for (var y = from.year; y <= to.year; y++)
@@ -192,7 +257,8 @@ Future<FxTable> _loadFxTable(AppDatabase db, DateTime from, DateTime to) async {
 
 /// Converted expense/income totals for a range; used for the "vs previous
 /// period" comparison without building full buckets.
-Future<({double expense, double income})> _totalsBetween(
+Future<({double expense, double income, Map<String, double> byCategory})>
+_totalsBetween(
   AppDatabase db, {
   required String ledgerId,
   required DateTime from,
@@ -203,18 +269,21 @@ Future<({double expense, double income})> _totalsBetween(
   final txs = await db.getTransactionsBetween(from, to, ledgerId: ledgerId);
   final fx = await _loadFxTable(db, from, to);
   double expense = 0, income = 0;
+  final byCategory = <String, double>{};
   for (final t in txs) {
     if (t.kind == TxKind.transfer || t.excludeFromReport) continue;
     final fromCurrency = accountCurrency[t.accountId] ?? Currency.ugx;
     final converted = fx.convert(t.amount, fromCurrency, currency, t.date);
     if (converted == null) continue;
+    final id = t.categoryId ?? uncategorisedId(t.kind);
+    byCategory[id] = (byCategory[id] ?? 0) + converted;
     if (t.kind == TxKind.expense) {
       expense += converted;
     } else {
       income += converted;
     }
   }
-  return (expense: expense, income: income);
+  return (expense: expense, income: income, byCategory: byCategory);
 }
 
 Future<ReportData> computeReport({
@@ -244,7 +313,7 @@ Future<ReportData> computeReport({
   final accountCurrency = {
     for (final a in accounts) a.id: CurrencyX.fromCode(a.currency),
   };
-  final categoryName = {for (final c in categories) c.id: c.name};
+  final categoryNames = {for (final c in categories) c.id: c.name};
 
   final fx = await _loadFxTable(db, range.from, range.to);
 
@@ -263,14 +332,14 @@ Future<ReportData> computeReport({
       missingRates = true;
       continue;
     }
-    final name = categoryName[t.categoryId] ?? 'Uncategorised';
-    entries.add(ReportEntry(tx: t, converted: converted, categoryName: name));
+    final id = t.categoryId ?? uncategorisedId(t.kind);
+    entries.add(ReportEntry(tx: t, converted: converted, categoryId: id));
     if (t.kind == TxKind.expense) {
       expenseTotal += converted;
-      expenseByCategory[name] = (expenseByCategory[name] ?? 0) + converted;
+      expenseByCategory[id] = (expenseByCategory[id] ?? 0) + converted;
     } else {
       incomeTotal += converted;
-      incomeByCategory[name] = (incomeByCategory[name] ?? 0) + converted;
+      incomeByCategory[id] = (incomeByCategory[id] ?? 0) + converted;
     }
     for (final b in buckets) {
       if (!t.date.isBefore(b.from) && !t.date.isAfter(b.to)) {
@@ -288,7 +357,7 @@ Future<ReportData> computeReport({
       m.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
   entries.sort((a, b) => b.tx.date.compareTo(a.tx.date));
 
-  ({double expense, double income})? prev;
+  ({double expense, double income, Map<String, double> byCategory})? prev;
   if (period != ReportPeriod.all) {
     final prevRange = reportRange(period, shiftAnchor(period, anchor, -1));
     prev = await _totalsBetween(
@@ -309,27 +378,25 @@ Future<ReportData> computeReport({
     expenseByCategory: sortedDesc(expenseByCategory),
     incomeByCategory: sortedDesc(incomeByCategory),
     entries: entries,
+    categoryNames: categoryNames,
     buckets: buckets,
     missingRates: missingRates,
     prevExpenseTotal: prev?.expense,
     prevIncomeTotal: prev?.income,
+    prevByCategory: prev?.byCategory,
   );
 }
 
-/// The entries of one category (of [kind]) in the report, newest first.
-List<ReportEntry> categoryEntries(
-  ReportData data,
-  String kind,
-  String categoryName,
-) => [
+/// The entries of one category in the report, newest first.
+List<ReportEntry> categoryEntries(ReportData data, String categoryId) => [
   for (final e in data.entries)
-    if (e.tx.kind == kind && e.categoryName == categoryName) e,
+    if (e.categoryId == categoryId) e,
 ];
 
 /// One category's total in each of the report's buckets.
-List<double> categoryTrend(ReportData data, String kind, String categoryName) {
+List<double> categoryTrend(ReportData data, String categoryId) {
   final totals = List<double>.filled(data.buckets.length, 0);
-  for (final e in categoryEntries(data, kind, categoryName)) {
+  for (final e in categoryEntries(data, categoryId)) {
     for (var i = 0; i < data.buckets.length; i++) {
       final b = data.buckets[i];
       if (!e.tx.date.isBefore(b.from) && !e.tx.date.isAfter(b.to)) {
@@ -339,4 +406,12 @@ List<double> categoryTrend(ReportData data, String kind, String categoryName) {
     }
   }
   return totals;
+}
+
+/// Total of [categoryIds] in this period.
+double categoriesTotal(ReportData data, Iterable<String> categoryIds) {
+  final ids = categoryIds.toSet();
+  return data.entries
+      .where((e) => ids.contains(e.categoryId))
+      .fold(0.0, (sum, e) => sum + e.converted);
 }

@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -136,6 +137,66 @@ void main() {
       find.descendant(of: sheet, matching: find.text('Cash')),
       findsOneWidget,
     );
+
+    await tearDownTree(tester);
+  });
+
+  testWidgets('comparing two categories shows a line each and a Total', (
+    tester,
+  ) async {
+    final now = DateTime.now().toUtc();
+    final today = DateTime.utc(now.year, now.month, now.day);
+    await pumpApp(
+      tester,
+      seed: (db) async {
+        for (final (id, cat, amount) in [
+          ('f1', 'food', 12000.0),
+          ('b1', 'beer', 8000.0),
+          ('h1', 'house', 50000.0),
+        ]) {
+          await addTx(
+            db,
+            id: id,
+            kind: TxKind.expense,
+            amount: amount,
+            categoryId: seedCategoryId(cat, CategoryKind.expense),
+            date: today,
+          );
+        }
+      },
+    );
+
+    await tester.tap(find.text('Reports'));
+    await waitForReport(tester);
+    await tester.tap(find.text('12M'));
+    await waitForReport(tester);
+
+    await tester.tap(find.byKey(const ValueKey('report-categories-chip')));
+    await tester.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    await tester.tap(find.descendant(of: sheet, matching: find.text('food')));
+    await tester.pump();
+    await tester.tap(find.descendant(of: sheet, matching: find.text('beer')));
+    await tester.pump();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('food, beer'), findsOneWidget);
+    expect(find.text('2 categories'.toUpperCase()), findsOneWidget);
+    expect(find.byType(LineChart), findsOneWidget);
+    final table = find.byKey(const ValueKey('report-compare-table'));
+    await tester.ensureVisible(table);
+    expect(
+      find.descendant(of: table, matching: find.text('Total')),
+      findsOneWidget,
+    );
+    // house wasn't picked, so it's not in the comparison.
+    expect(find.byKey(const ValueKey('report-category-house')), findsNothing);
+
+    await tester.tap(find.byTooltip('Show all categories'));
+    await tester.pumpAndSettle();
+    expect(find.text('All categories'), findsOneWidget);
+    expect(find.byKey(const ValueKey('report-category-house')), findsOneWidget);
 
     await tearDownTree(tester);
   });

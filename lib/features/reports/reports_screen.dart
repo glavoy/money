@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../data/database.dart';
+import '../../shared/category_picker.dart';
 import '../../shared/currency.dart';
 import '../../shared/providers.dart';
 import '../../shared/widgets.dart';
@@ -48,6 +49,30 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   DateTime _anchor = DateTime.now();
   ReportView _view = ReportView.both;
 
+  /// Categories being compared, in the order picked; empty for the normal
+  /// report. All of one kind: income in the Income view, expense otherwise.
+  List<String> _categoryIds = [];
+
+  String get _categoryKind =>
+      _view == ReportView.income ? TxKind.income : TxKind.expense;
+
+  void _setView(ReportView view) {
+    setState(() {
+      final wasIncome = _view == ReportView.income;
+      _view = view;
+      if (wasIncome != (view == ReportView.income)) _categoryIds = [];
+    });
+  }
+
+  Future<void> _pickCategories() async {
+    final picked = await showCategoryMultiPicker(
+      context,
+      selectedIds: _categoryIds,
+      kind: _categoryKind,
+    );
+    if (picked != null && mounted) setState(() => _categoryIds = picked);
+  }
+
   /// Bumped to recompute after edits made from a category drill-down.
   int _refresh = 0;
 
@@ -59,7 +84,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     currency: ref.read(displayCurrencyProvider),
   );
 
-  Future<void> _openCategory(ReportData data, String kind, String name) async {
+  Future<void> _openCategory(ReportData data, String categoryId) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -67,8 +92,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       builder: (context) => _CategoryDetailSheet(
         initial: data,
         reload: _load,
-        kind: kind,
-        categoryName: name,
+        kind: _categoryKind,
+        categoryId: categoryId,
         currency: ref.read(displayCurrencyProvider),
       ),
     );
@@ -97,13 +122,18 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   ),
                   ButtonSegment(
                     value: ReportPeriod.quarter,
-                    label: Text('Quarter'),
+                    label: Text('Qtr'),
                   ),
                   ButtonSegment(value: ReportPeriod.year, label: Text('Year')),
+                  ButtonSegment(value: ReportPeriod.last12, label: Text('12M')),
+                  ButtonSegment(value: ReportPeriod.last24, label: Text('24M')),
                   ButtonSegment(value: ReportPeriod.all, label: Text('All')),
                 ],
                 selected: {_period},
                 showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity(horizontal: -3, vertical: -2),
+                ),
                 onSelectionChanged: (s) => setState(() => _period = s.first),
               ),
               Row(
@@ -117,11 +147,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           ),
                   ),
                   Expanded(
-                    child: Text(
-                      reportTitle(_period, _anchor),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
+                    // One line always: a wrapped title would push the
+                    // report off a small phone screen.
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        reportTitle(_period, _anchor),
+                        maxLines: 1,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
@@ -169,7 +204,30 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 style: const ButtonStyle(
                   visualDensity: VisualDensity(horizontal: -2, vertical: -3),
                 ),
-                onSelectionChanged: (s) => setState(() => _view = s.first),
+                onSelectionChanged: (s) => _setView(s.first),
+              ),
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilterChip(
+                  key: const ValueKey('report-categories-chip'),
+                  avatar: const Icon(Icons.category_outlined, size: 18),
+                  label: Text(
+                    _categoryIds.isEmpty
+                        ? 'All categories'
+                        : _selectionLabel(
+                            ref.watch(allCategoriesProvider).value ?? [],
+                          ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  selected: _categoryIds.isNotEmpty,
+                  showCheckmark: false,
+                  onSelected: (_) => _pickCategories(),
+                  onDeleted: _categoryIds.isEmpty
+                      ? null
+                      : () => setState(() => _categoryIds = []),
+                  deleteButtonTooltipMessage: 'Show all categories',
+                ),
               ),
             ],
           ),
@@ -196,7 +254,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 currency: currency,
                 period: _period,
                 view: _view,
-                onCategoryTap: (kind, name) => _openCategory(data, kind, name),
+                categoryIds: _categoryIds,
+                onCategoryTap: (id) => _openCategory(data, id),
               );
             },
           ),
@@ -206,12 +265,23 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   }
 }
 
+extension on _ReportsScreenState {
+  /// "food, beer +1" for the categories chip.
+  String _selectionLabel(List<Category> categories) {
+    final names = {for (final c in categories) c.id: c.name};
+    final shown = [for (final id in _categoryIds.take(2)) names[id] ?? '?'];
+    final more = _categoryIds.length - shown.length;
+    return '${shown.join(', ')}${more > 0 ? ' +$more' : ''}';
+  }
+}
+
 class _ReportBody extends StatelessWidget {
   const _ReportBody({
     required this.data,
     required this.currency,
     required this.period,
     required this.view,
+    required this.categoryIds,
     required this.onCategoryTap,
   });
 
@@ -219,7 +289,8 @@ class _ReportBody extends StatelessWidget {
   final Currency currency;
   final ReportPeriod period;
   final ReportView view;
-  final void Function(String kind, String categoryName) onCategoryTap;
+  final List<String> categoryIds;
+  final ValueChanged<String> onCategoryTap;
 
   /// Sub-periods that have started, so averages for the current period are
   /// not diluted by days/months/years that have not happened yet.
@@ -235,16 +306,29 @@ class _ReportBody extends StatelessWidget {
 
   String get _unitName => switch (period) {
     ReportPeriod.month => 'day',
-    ReportPeriod.quarter || ReportPeriod.year => 'month',
+    ReportPeriod.quarter ||
+    ReportPeriod.year ||
+    ReportPeriod.last12 ||
+    ReportPeriod.last24 => 'month',
     ReportPeriod.all => 'year',
   };
 
   @override
   Widget build(BuildContext context) {
+    if (categoryIds.isNotEmpty) {
+      return _CategoryCompareBody(
+        data: data,
+        currency: currency,
+        period: period,
+        isIncome: view == ReportView.income,
+        categoryIds: categoryIds,
+        unitName: _unitName,
+        onCategoryTap: onCategoryTap,
+      );
+    }
     final theme = Theme.of(context);
     final colors = seriesColors(theme.brightness);
     final isIncome = view == ReportView.income;
-    final categoryKind = isIncome ? TxKind.income : TxKind.expense;
     final byCategory = isIncome
         ? data.incomeByCategory
         : data.expenseByCategory;
@@ -378,7 +462,8 @@ class _ReportBody extends StatelessWidget {
             total: categoryTotal,
             currency: currency,
             colors: colors,
-            onTap: (name) => onCategoryTap(categoryKind, name),
+            nameOf: data.nameOf,
+            onTap: onCategoryTap,
           ),
         ],
         if (period != ReportPeriod.month) ...[
@@ -494,25 +579,31 @@ class _CategoryList extends StatelessWidget {
     required this.total,
     required this.currency,
     required this.colors,
+    required this.nameOf,
     required this.onTap,
   });
 
+  /// Category id -> total, in display order.
   final List<MapEntry<String, double>> byCategory;
   final double total;
   final Currency currency;
   final List<Color> colors;
+  final String Function(String categoryId) nameOf;
   final ValueChanged<String> onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final maxCategory = byCategory.first.value;
+    final maxCategory = byCategory.fold(
+      0.0,
+      (m, e) => e.value > m ? e.value : m,
+    );
 
     return Column(
       children: [
         for (var i = 0; i < byCategory.length; i++)
           InkWell(
-            key: ValueKey('report-category-${byCategory[i].key}'),
+            key: ValueKey('report-category-${nameOf(byCategory[i].key)}'),
             borderRadius: BorderRadius.circular(6),
             onTap: () => onTap(byCategory[i].key),
             child: Padding(
@@ -533,7 +624,7 @@ class _CategoryList extends StatelessWidget {
                   SizedBox(
                     width: 86,
                     child: Text(
-                      byCategory[i].key,
+                      nameOf(byCategory[i].key),
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodyMedium,
                     ),
@@ -801,28 +892,7 @@ class _BucketChart extends StatelessWidget {
           leftTitles: const AxisTitles(),
           rightTitles: const AxisTitles(),
           topTitles: const AxisTitles(),
-          bottomTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              reservedSize: 24,
-              getTitlesWidget: (value, meta) {
-                final i = value.toInt();
-                if (i < 0 || i >= labels.length) {
-                  return const SizedBox.shrink();
-                }
-                if (many && i % 5 != 0) return const SizedBox.shrink();
-                return Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    labels[i],
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
+          bottomTitles: _bottomTitles(labels, theme),
         ),
         barGroups: [
           for (var i = 0; i < labels.length; i++)
@@ -854,14 +924,14 @@ class _CategoryDetailSheet extends ConsumerStatefulWidget {
     required this.initial,
     required this.reload,
     required this.kind,
-    required this.categoryName,
+    required this.categoryId,
     required this.currency,
   });
 
   final ReportData initial;
   final Future<ReportData> Function() reload;
   final String kind;
-  final String categoryName;
+  final String categoryId;
   final Currency currency;
 
   @override
@@ -886,8 +956,9 @@ class _CategoryDetailSheetState extends ConsumerState<_CategoryDetailSheet> {
     final color = isIncome
         ? theme.colorScheme.tertiary
         : theme.colorScheme.primary;
-    final entries = categoryEntries(_data, widget.kind, widget.categoryName);
-    final trend = categoryTrend(_data, widget.kind, widget.categoryName);
+    final entries = categoryEntries(_data, widget.categoryId);
+    final trend = categoryTrend(_data, widget.categoryId);
+    final name = _data.nameOf(widget.categoryId);
     final total = entries.fold(0.0, (sum, e) => sum + e.converted);
     final kindTotal = isIncome ? _data.incomeTotal : _data.expenseTotal;
     final accounts = ref.watch(everyLedgerAccountsProvider).value ?? [];
@@ -903,7 +974,7 @@ class _CategoryDetailSheetState extends ConsumerState<_CategoryDetailSheet> {
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           children: [
             Text(
-              widget.categoryName,
+              name,
               style: theme.textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
@@ -923,7 +994,7 @@ class _CategoryDetailSheetState extends ConsumerState<_CategoryDetailSheet> {
                 height: 140,
                 child: _BucketChart(
                   labels: [for (final b in _data.buckets) b.label],
-                  series: [(widget.categoryName, color, trend)],
+                  series: [(name, color, trend)],
                   currency: currency,
                 ),
               ),
@@ -971,6 +1042,296 @@ class _CategoryDetailSheetState extends ConsumerState<_CategoryDetailSheet> {
                   ),
                 ),
                 onTap: () => _edit(e.tx),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Bucket labels along the x axis, thinned to about eight so they never
+/// collide (31 days, 24 months, many years).
+AxisTitles _bottomTitles(List<String> labels, ThemeData theme) {
+  final step = (labels.length / 8).ceil().clamp(1, labels.length);
+  return AxisTitles(
+    sideTitles: SideTitles(
+      showTitles: true,
+      reservedSize: 24,
+      interval: 1,
+      getTitlesWidget: (value, meta) {
+        final i = value.toInt();
+        if (i != value || i < 0 || i >= labels.length || i % step != 0) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            labels[i],
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// The report narrowed to a handful of categories: their combined total,
+/// one line (or bar series) per category over time, and a column each in
+/// the summary table.
+class _CategoryCompareBody extends StatelessWidget {
+  const _CategoryCompareBody({
+    required this.data,
+    required this.currency,
+    required this.period,
+    required this.isIncome,
+    required this.categoryIds,
+    required this.unitName,
+    required this.onCategoryTap,
+  });
+
+  final ReportData data;
+  final Currency currency;
+  final ReportPeriod period;
+  final bool isIncome;
+  final List<String> categoryIds;
+  final String unitName;
+  final ValueChanged<String> onCategoryTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = seriesColors(theme.brightness);
+    final labels = [for (final b in data.buckets) b.label];
+    final series = <_Series>[
+      for (var i = 0; i < categoryIds.length; i++)
+        (
+          data.nameOf(categoryIds[i]),
+          colors[i % colors.length],
+          categoryTrend(data, categoryIds[i]),
+        ),
+    ];
+    final totals = [
+      for (final id in categoryIds) MapEntry(id, categoriesTotal(data, [id])),
+    ];
+    final total = totals.fold(0.0, (sum, e) => sum + e.value);
+    final kindTotal = isIncome ? data.incomeTotal : data.expenseTotal;
+    final prev = data.prevByCategory;
+    final prevTotal = prev == null
+        ? null
+        : categoryIds.fold(0.0, (sum, id) => sum + (prev[id] ?? 0));
+    final delta = prevTotal == null || prevTotal <= 0
+        ? null
+        : (total - prevTotal) / prevTotal;
+    final elapsed = data.buckets
+        .where((b) => !b.from.isAfter(DateTime.now().toUtc()))
+        .length;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _StatCard(
+          label: categoryIds.length == 1
+              ? data.nameOf(categoryIds.single)
+              : '${categoryIds.length} categories',
+          value: formatMoney(total, currency, withCode: false),
+          color: isIncome
+              ? theme.colorScheme.tertiary
+              : theme.colorScheme.error,
+          delta: delta,
+          downIsGood: !isIncome,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          [
+            if (kindTotal > 0)
+              '${(total / kindTotal * 100).toStringAsFixed(0)}% of '
+                  '${isIncome ? 'income' : 'spending'}',
+            'average ${formatMoney(total / (elapsed == 0 ? 1 : elapsed), currency, withCode: false)} per $unitName',
+          ].join(' · '),
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        if (data.missingRates)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              'Some entries were skipped: no exchange rate available.',
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ),
+        const SizedBox(height: 20),
+        SectionLabel('By $unitName'),
+        const SizedBox(height: 8),
+        if (series.length > 1) ...[
+          _ChartLegend(entries: [for (final s in series) (s.$1, s.$2)]),
+          const SizedBox(height: 8),
+        ],
+        SizedBox(
+          height: 200,
+          child: series.length == 1
+              ? _BucketChart(labels: labels, series: series, currency: currency)
+              : _CategoryLineChart(
+                  labels: labels,
+                  series: series,
+                  currency: currency,
+                ),
+        ),
+        const SizedBox(height: 24),
+        const SectionLabel('Categories'),
+        const SizedBox(height: 8),
+        _CategoryList(
+          byCategory: totals,
+          total: total,
+          currency: currency,
+          colors: colors,
+          nameOf: data.nameOf,
+          onTap: onCategoryTap,
+        ),
+        if (period != ReportPeriod.month) ...[
+          const SizedBox(height: 24),
+          SectionLabel(
+            period == ReportPeriod.all ? 'Yearly summary' : 'Monthly summary',
+          ),
+          const SizedBox(height: 8),
+          _CompareTable(labels: labels, series: series, currency: currency),
+        ],
+        const SizedBox(height: 24),
+      ],
+    );
+  }
+}
+
+/// One line per category; used when comparing two or more.
+class _CategoryLineChart extends StatelessWidget {
+  const _CategoryLineChart({
+    required this.labels,
+    required this.series,
+    required this.currency,
+  });
+
+  final List<String> labels;
+  final List<_Series> series;
+  final Currency currency;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return LineChart(
+      LineChartData(
+        minY: 0,
+        gridData: FlGridData(
+          show: true,
+          drawVerticalLine: false,
+          getDrawingHorizontalLine: (value) => FlLine(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+            strokeWidth: 1,
+          ),
+        ),
+        borderData: FlBorderData(show: false),
+        titlesData: FlTitlesData(
+          leftTitles: const AxisTitles(),
+          rightTitles: const AxisTitles(),
+          topTitles: const AxisTitles(),
+          bottomTitles: _bottomTitles(labels, theme),
+        ),
+        lineTouchData: LineTouchData(
+          touchTooltipData: LineTouchTooltipData(
+            getTooltipColor: (_) => theme.colorScheme.inverseSurface,
+            getTooltipItems: (spots) => [
+              for (var i = 0; i < spots.length; i++)
+                LineTooltipItem(
+                  '${i == 0 ? '${labels[spots[i].x.toInt()]}\n' : ''}'
+                  '${series[spots[i].barIndex].$1} '
+                  '${formatMoney(spots[i].y, currency, withCode: false)}',
+                  TextStyle(
+                    color: series[spots[i].barIndex].$2,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        lineBarsData: [
+          for (final (_, color, values) in series)
+            LineChartBarData(
+              spots: [
+                for (var i = 0; i < values.length; i++)
+                  FlSpot(i.toDouble(), values[i]),
+              ],
+              color: color,
+              barWidth: 2.5,
+              isCurved: false,
+              dotData: FlDotData(show: values.length <= 24),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Per-bucket amounts with a column per category and a Total when there is
+/// more than one; scrolls sideways if it outgrows the screen.
+class _CompareTable extends StatelessWidget {
+  const _CompareTable({
+    required this.labels,
+    required this.series,
+    required this.currency,
+  });
+
+  final List<String> labels;
+  final List<_Series> series;
+  final Currency currency;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final withTotal = series.length > 1;
+    Widget cell(String text, {TextStyle? style, bool left = false}) => Padding(
+      padding: EdgeInsets.fromLTRB(left ? 0 : 16, 4, 0, 4),
+      child: Text(
+        text,
+        textAlign: left ? TextAlign.left : TextAlign.right,
+        style: style,
+      ),
+    );
+    final header = theme.textTheme.labelLarge;
+    final bold = theme.textTheme.bodyMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
+    String money(double v) => formatMoney(v, currency, withCode: false);
+
+    return Card(
+      key: const ValueKey('report-compare-table'),
+      margin: EdgeInsets.zero,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.all(12),
+        child: Table(
+          defaultColumnWidth: const IntrinsicColumnWidth(),
+          children: [
+            TableRow(
+              children: [
+                cell('', left: true),
+                for (final s in series) cell(s.$1, style: header),
+                if (withTotal) cell('Total', style: header),
+              ],
+            ),
+            for (var i = 0; i < labels.length; i++)
+              TableRow(
+                children: [
+                  cell(labels[i], left: true),
+                  for (final s in series) cell(money(s.$3[i])),
+                  if (withTotal)
+                    cell(
+                      money(series.fold(0.0, (sum, s) => sum + s.$3[i])),
+                      style: bold,
+                    ),
+                ],
               ),
           ],
         ),
