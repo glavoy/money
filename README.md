@@ -71,6 +71,6 @@ tools/import_xlsx.py  spreadsheet → CSV converter
 test/                 unit + widget tests
 ```
 
-## Local analytics website
+## Local web dashboard
 
-See [analytics/README.md](analytics/README.md) for the independent, read-only browser dashboard. After installing its dependencies, run `npm --prefix analytics start`, then open http://127.0.0.1:4173. Replace the five CSV files in `analytics/data/` and reload to update the reports.
+See [web_dashboard/README.md](web_dashboard/README.md) for the read-only browser dashboard. Run `web_dashboard/serve.sh`, then open http://localhost:8000. To update it, export from the app (Settings → Export), unzip the five CSV files into `web_dashboard/data/`, and reload.
