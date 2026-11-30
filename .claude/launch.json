@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web-dashboard",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["web_dashboard/serve.sh"],
+      "port": 8000
+    }
+  ]
+}

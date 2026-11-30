@@ -100,3 +100,8 @@ supabase/x-rates.csv
 *.ods
 *.tmp
 *.bak
+
+# Local analytics runtime and personal exports
+analytics/data/
+analytics/node_modules/
+analytics/dist/

@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Money Dashboard</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <h1>Money</h1>
+        <span id="freshness" class="muted"></span>
+      </div>
+      <nav id="ledgerTabs" class="tabs" aria-label="Ledger"></nav>
+      <div class="topbar-actions">
+        <button id="reloadBtn" class="btn" title="Reload CSV files">Reload data</button>
+        <button id="themeBtn" class="btn" title="Toggle light/dark">Theme</button>
+      </div>
+    </header>
+
+    <section class="filters" aria-label="Filters">
+      <label class="field">
+        <span>Range</span>
+        <select id="preset"></select>
+      </label>
+      <div class="field range">
+        <span>From – to</span>
+        <div class="row">
+          <button id="prevBtn" class="btn icon" title="Previous period">‹</button>
+          <input type="date" id="fromDate" />
+          <input type="date" id="toDate" />
+          <button id="nextBtn" class="btn icon" title="Next period">›</button>
+        </div>
+      </div>
+      <div class="field">
+        <span>Group by</span>
+        <div id="gran" class="seg" data-key="gran">
+          <button data-v="auto">Auto</button><button data-v="day">Day</button
+          ><button data-v="week">Week</button><button data-v="month">Month</button
+          ><button data-v="quarter">Qtr</button><button data-v="year">Year</button>
+        </div>
+      </div>
+      <div class="field">
+        <span>Currency</span>
+        <div id="cur" class="seg" data-key="cur">
+          <button data-v="UGX">UGX</button><button data-v="USD">USD</button><button data-v="CAD">CAD</button>
+        </div>
+      </div>
+      <details class="field multi" id="accountsPick">
+        <summary><span>Accounts</span><b id="accountsLabel">All</b></summary>
+        <div class="menu" id="accountsMenu"></div>
+      </details>
+      <details class="field multi" id="categoriesPick">
+        <summary><span>Categories</span><b id="categoriesLabel">All</b></summary>
+        <div class="menu" id="categoriesMenu"></div>
+      </details>
+      <label class="field grow">
+        <span>Search notes / category</span>
+        <input type="search" id="search" placeholder="e.g. petrol" />
+      </label>
+      <label class="check">
+        <input type="checkbox" id="includeExcluded" /> Include rows excluded from reports
+      </label>
+    </section>
+
+    <div id="chips" class="chips"></div>
+    <div id="banner" class="banner" hidden></div>
+
+    <main id="main">
+      <section id="kpis" class="kpis" aria-label="Summary"></section>
+
+      <div class="grid">
+        <article class="card span-2">
+          <header>
+            <h2>Income vs expenses</h2>
+            <div class="tools">
+              <div class="seg" data-key="trendType">
+                <button data-v="bar">Bars</button><button data-v="line">Lines</button><button data-v="area">Area</button>
+              </div>
+              <div class="seg" data-key="trendAvg" title="Moving average">
+                <button data-v="0">No avg</button><button data-v="3">3-pt avg</button><button data-v="12">12-pt avg</button>
+              </div>
+            </div>
+          </header>
+          <p class="hint">Click a period to list its transactions below. Drag the slider to zoom.</p>
+          <div class="chart tall" id="chTrend"></div>
+        </article>
+
+        <article class="card">
+          <header><h2>Cumulative net</h2></header>
+          <p class="hint">Running income minus expenses across the range.</p>
+          <div class="chart" id="chCumulative"></div>
+        </article>
+
+        <article class="card">
+          <header>
+            <h2>By category</h2>
+            <div class="tools">
+              <div class="seg" data-key="catKind">
+                <button data-v="expense">Expenses</button><button data-v="income">Income</button>
+              </div>
+              <div class="seg" data-key="catType">
+                <button data-v="bar">Bars</button><button data-v="donut">Donut</button><button data-v="treemap">Treemap</button>
+              </div>
+            </div>
+          </header>
+          <p class="hint">Click a category to filter the whole page to it.</p>
+          <div class="chart" id="chCategory"></div>
+        </article>
+
+        <article class="card span-2">
+          <header>
+            <h2>Category trends</h2>
+            <div class="tools">
+              <div class="seg" data-key="catKind">
+                <button data-v="expense">Expenses</button><button data-v="income">Income</button>
+              </div>
+              <div class="seg" data-key="stackType">
+                <button data-v="area">Area</button><button data-v="bar">Bars</button><button data-v="pct">100%</button>
+              </div>
+            </div>
+          </header>
+          <p class="hint">Top 7 categories in the range; the rest are folded into “All other categories”.</p>
+          <div class="chart tall" id="chStack"></div>
+        </article>
+
+        <article class="card span-2">
+          <header>
+            <h2>Account balances</h2>
+            <div class="tools">
+              <div class="seg" data-key="balType">
+                <button data-v="line">Lines</button><button data-v="stack">Stacked</button>
+              </div>
+              <label class="check small"><input type="checkbox" id="showArchived" /> Archived accounts</label>
+            </div>
+          </header>
+          <p class="hint">
+            Opening balance plus every transaction and transfer, valued at each date’s FX rate. Ignores
+            category/search filters.
+          </p>
+          <div class="chart tall" id="chBalances"></div>
+        </article>
+
+        <article class="card span-2">
+          <header>
+            <h2>Category heatmap</h2>
+            <div class="tools">
+              <div class="seg" data-key="catKind">
+                <button data-v="expense">Expenses</button><button data-v="income">Income</button>
+              </div>
+            </div>
+          </header>
+          <div class="chart tall" id="chHeat"></div>
+        </article>
+
+        <article class="card">
+          <header>
+            <h2>Year over year</h2>
+            <div class="tools">
+              <div class="seg" data-key="yoyKind">
+                <button data-v="expense">Expenses</button><button data-v="income">Income</button>
+              </div>
+              <div class="seg" data-key="yoyMode">
+                <button data-v="monthly">Monthly</button><button data-v="cumulative">Cumulative</button>
+              </div>
+            </div>
+          </header>
+          <p class="hint">Years in the selected range; the latest year is highlighted.</p>
+          <div class="chart" id="chYoy"></div>
+        </article>
+
+        <article class="card">
+          <header>
+            <h2>Daily calendar</h2>
+            <div class="tools">
+              <div class="seg" data-key="calKind">
+                <button data-v="expense">Expenses</button><button data-v="income">Income</button>
+              </div>
+              <select id="calYear" aria-label="Calendar year"></select>
+            </div>
+          </header>
+          <div class="chart" id="chCalendar"></div>
+        </article>
+
+        <article class="card">
+          <header>
+            <h2>Spending patterns</h2>
+            <div class="tools">
+              <div class="seg" data-key="patType">
+                <button data-v="weekday">Day of week</button><button data-v="dom">Day of month</button>
+              </div>
+            </div>
+          </header>
+          <p class="hint">Average expenses per calendar day.</p>
+          <div class="chart" id="chPattern"></div>
+        </article>
+
+        <article class="card">
+          <header><h2>Largest transactions</h2></header>
+          <div class="table-wrap" id="topTable"></div>
+        </article>
+
+        <article class="card span-2">
+          <header>
+            <h2>Category summary</h2>
+            <div class="tools">
+              <div class="seg" data-key="catKind">
+                <button data-v="expense">Expenses</button><button data-v="income">Income</button>
+              </div>
+            </div>
+          </header>
+          <div class="table-wrap" id="catTable"></div>
+        </article>
+
+        <article class="card span-2" id="txCard">
+          <header>
+            <h2>Transactions <span id="txCount" class="muted"></span></h2>
+            <div class="tools">
+              <select id="txKind" aria-label="Filter by type">
+                <option value="">Expenses &amp; income</option>
+                <option value="expense">Expenses</option>
+                <option value="income">Income</option>
+                <option value="transfer">Transfers</option>
+                <option value="all">Everything</option>
+              </select>
+              <select id="txCat" aria-label="Filter by category"></select>
+              <select id="txAcc" aria-label="Filter by account"></select>
+              <button id="exportBtn" class="btn">Export CSV</button>
+            </div>
+          </header>
+          <div class="table-wrap" id="txTable"></div>
+        </article>
+      </div>
+    </main>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

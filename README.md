@@ -70,3 +70,7 @@ supabase/schema.sql   one-time Supabase setup
 tools/import_xlsx.py  spreadsheet → CSV converter
 test/                 unit + widget tests
 ```
+
+## Local analytics website
+
+See [analytics/README.md](analytics/README.md) for the independent, read-only browser dashboard. After installing its dependencies, run `npm --prefix analytics start`, then open http://127.0.0.1:4173. Replace the five CSV files in `analytics/data/` and reload to update the reports.
