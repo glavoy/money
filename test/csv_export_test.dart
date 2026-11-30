@@ -234,6 +234,7 @@ void main() {
         'categories.csv',
         'transactions.csv',
         'fx_rates.csv',
+        'budgets.csv',
       ]),
     );
     final transactionsCsv = String.fromCharCodes(

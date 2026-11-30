@@ -142,6 +142,26 @@ String fxRatesToCsv(List<FxRate> rates) {
   return const CsvEncoder().convert(rows);
 }
 
+String budgetsToCsv(
+  List<Budget> budgets, {
+  required Map<String, String> ledgerNames,
+  required Map<String, String> categoryNames,
+}) {
+  final rows = <List<Object?>>[
+    ['id', 'ledger', 'category', 'start_month', 'amount', 'currency'],
+    for (final b in budgets)
+      [
+        b.id,
+        ledgerNames[b.ledgerId] ?? b.ledgerId,
+        categoryNames[b.categoryId] ?? b.categoryId,
+        _dateOnly(b.startMonth),
+        b.amount,
+        b.currency,
+      ],
+  ];
+  return const CsvEncoder().convert(rows);
+}
+
 String _dateOnly(DateTime value) {
   final utc = value.toUtc();
   final year = utc.year.toString().padLeft(4, '0');
@@ -157,6 +177,7 @@ Future<Uint8List> buildFullExportZip(AppDatabase db) async {
   final categories = await db.getCategories(includeArchived: true);
   final transactions = await db.getTransactionsForExport();
   final fxRates = await db.getFxRatesForExport();
+  final budgets = [for (final l in ledgers) ...await db.getBudgets(l.id)];
 
   final ledgerNames = {for (final l in ledgers) l.id: l.name};
   final accountsById = {for (final a in accounts) a.id: a};
@@ -187,7 +208,17 @@ Future<Uint8List> buildFullExportZip(AppDatabase db) async {
         ),
       ),
     )
-    ..addFile(_csvArchiveFile('fx_rates.csv', fxRatesToCsv(fxRates)));
+    ..addFile(_csvArchiveFile('fx_rates.csv', fxRatesToCsv(fxRates)))
+    ..addFile(
+      _csvArchiveFile(
+        'budgets.csv',
+        budgetsToCsv(
+          budgets,
+          ledgerNames: ledgerNames,
+          categoryNames: categoryNames,
+        ),
+      ),
+    );
 
   return ZipEncoder().encodeBytes(archive);
 }

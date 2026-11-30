@@ -655,6 +655,53 @@ final _tables = <_TableSync>[
       return true;
     },
   ),
+  _TableSync(
+    remote: 'budgets',
+    localRowsSince: (db, since) async {
+      final rows = await (db.select(
+        db.budgets,
+      )..where((t) => t.updatedAt.isBiggerOrEqualValue(since))).get();
+      return [
+        for (final r in rows)
+          {
+            'id': r.id,
+            'ledger_id': r.ledgerId,
+            'category_id': r.categoryId,
+            'start_month': _iso(r.startMonth),
+            'amount': r.amount,
+            'currency': r.currency,
+            'created_at': _iso(r.createdAt),
+            'updated_at': _iso(r.updatedAt),
+            'deleted': r.deleted,
+          },
+      ];
+    },
+    applyRemote: (db, row) async {
+      final remoteUpdated = _date(row['updated_at']);
+      final local = await (db.select(
+        db.budgets,
+      )..where((t) => t.id.equals(row['id'] as String))).getSingleOrNull();
+      if (local != null && local.updatedAt.isAfter(remoteUpdated)) {
+        return false;
+      }
+      await db
+          .into(db.budgets)
+          .insertOnConflictUpdate(
+            BudgetsCompanion(
+              id: Value(row['id'] as String),
+              ledgerId: Value(row['ledger_id'] as String? ?? personalLedgerId),
+              categoryId: Value(row['category_id'] as String),
+              startMonth: Value(_date(row['start_month'])),
+              amount: Value(_num(row['amount'])),
+              currency: Value(row['currency'] as String? ?? 'UGX'),
+              createdAt: Value(_date(row['created_at'])),
+              updatedAt: Value(remoteUpdated),
+              deleted: Value(row['deleted'] as bool? ?? false),
+            ),
+          );
+      return true;
+    },
+  ),
 ];
 
 @visibleForTesting

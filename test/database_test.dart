@@ -957,4 +957,65 @@ void main() {
       expect(toPush.map((row) => row['id']), contains('tx-local-only'));
     });
   });
+
+  group('budgets', () {
+    test('setBudget updates within a month instead of adding rows', () async {
+      final db = _openTestDb();
+      addTearDown(db.close);
+      var n = 0;
+      String newId() => 'b${n++}';
+      Future<void> set(DateTime month, double? amount) => db.setBudget(
+        ledgerId: personalLedgerId,
+        categoryId: 'cat-expense-food',
+        month: month,
+        amount: amount,
+        newId: newId,
+      );
+
+      await set(DateTime.utc(2026, 1, 15), 100000);
+      await set(DateTime.utc(2026, 1, 20), 120000);
+      await set(DateTime.utc(2026, 3), 150000);
+      await set(DateTime.utc(2026, 6), null);
+
+      final rows = await db.getBudgets(personalLedgerId);
+      expect(rows.length, 3);
+      Map<String, double> at(int month) => {
+        for (final e in effectiveBudgets(
+          rows,
+          DateTime.utc(2026, month),
+        ).entries)
+          e.key: e.value.amount,
+      };
+      // Before any budget, then the January edit, then March's change, and
+      // removed from June on.
+      expect(effectiveBudgets(rows, DateTime.utc(2025, 12)), isEmpty);
+      expect(at(1), {'cat-expense-food': 120000});
+      expect(at(2), {'cat-expense-food': 120000});
+      expect(at(4), {'cat-expense-food': 150000});
+      expect(at(6), isEmpty);
+      expect(at(9), isEmpty);
+    });
+
+    test('budgets round-trip through the sync mapping', () async {
+      final source = _openTestDb();
+      addTearDown(source.close);
+      await source.setBudget(
+        ledgerId: personalLedgerId,
+        categoryId: 'cat-expense-food',
+        month: DateTime.utc(2026, 11),
+        amount: 1300000,
+        newId: () => 'budget-1',
+      );
+      final rows = await exportLocalRowsForTest(source, 'budgets');
+      expect(rows.single['start_month'], startsWith('2026-11-01'));
+
+      final target = _openTestDb();
+      addTearDown(target.close);
+      expect(await applyRemoteRowForTest(target, 'budgets', rows.single), true);
+      final copied = (await target.getBudgets(personalLedgerId)).single;
+      expect(copied.amount, 1300000);
+      expect(copied.currency, 'UGX');
+      expect(copied.startMonth, DateTime.utc(2026, 11));
+    });
+  });
 }

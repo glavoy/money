@@ -8,6 +8,8 @@ import '../../shared/category_picker.dart';
 import '../../shared/currency.dart';
 import '../../shared/providers.dart';
 import '../../shared/widgets.dart';
+import '../budget/budget_data.dart';
+import '../budget/budget_screen.dart';
 import '../quick_add/transaction_sheet.dart';
 import 'report_data.dart';
 
@@ -423,6 +425,8 @@ class _ReportBody extends StatelessWidget {
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
+        if (period == ReportPeriod.month && !isIncome)
+          _BudgetSummaryLine(month: data.from),
         if (data.missingRates)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -1471,6 +1475,94 @@ class _CompareTable extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// One compact line linking to the budget: "Budget 18.2M of 26.9M · 68%"
+/// with a bar. Shows nothing for a ledger without a budget.
+class _BudgetSummaryLine extends ConsumerWidget {
+  const _BudgetSummaryLine({required this.month});
+
+  final DateTime month;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final db = ref.watch(databaseProvider);
+    final ledgerId = ref.watch(selectedLedgerProvider);
+    final currency = ref.watch(displayCurrencyProvider);
+    return FutureBuilder<BudgetReport>(
+      key: ValueKey('budget-$ledgerId-$month-$currency'),
+      future: computeBudget(
+        db: db,
+        ledgerId: ledgerId,
+        month: month,
+        mode: BudgetMode.month,
+        currency: currency,
+      ),
+      builder: (context, snapshot) {
+        final data = snapshot.data;
+        if (data == null || data.lines.isEmpty) return const SizedBox();
+        final spent = data.spentTotal;
+        final budget = data.budgetTotal;
+        final color = budgetStatusColor(data.status, theme);
+        String money(double v) => formatMoney(v, currency, withCode: false);
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: InkWell(
+            key: const ValueKey('report-budget-line'),
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => BudgetScreen(initialMonth: month),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Budget ${money(spent)} of ${money(budget)}',
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        budget > 0
+                            ? '${(spent / budget * 100).toStringAsFixed(0)}%'
+                            : '',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: color,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 18,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  BudgetBar(
+                    fraction: budget > 0 ? spent / budget : 0,
+                    pace: data.pace,
+                    color: color,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

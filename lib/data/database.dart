@@ -133,6 +133,27 @@ class FxRates extends Table {
   ];
 }
 
+/// A monthly budget for one expense category, effective from [startMonth]
+/// until a later row for the same category replaces it. Keeping a row per
+/// change (rather than one amount per category) means editing a budget
+/// never re-judges past months. A null [amount] removes the budget from
+/// that month on.
+class Budgets extends Table {
+  TextColumn get id => text()();
+  TextColumn get ledgerId =>
+      text().withDefault(const Constant(personalLedgerId))();
+  TextColumn get categoryId => text()();
+  DateTimeColumn get startMonth => dateTime()(); // UTC, 1st of the month
+  RealColumn get amount => real().nullable()();
+  TextColumn get currency => text().withDefault(const Constant('UGX'))();
+  DateTimeColumn get createdAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime()();
+  BoolColumn get deleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
 /// Simple key/value store for app settings and sync bookkeeping.
 class AppSettings extends Table {
   TextColumn get key => text()();
@@ -151,7 +172,15 @@ class AccountBalance {
 }
 
 @DriftDatabase(
-  tables: [Ledgers, Accounts, Categories, Transactions, FxRates, AppSettings],
+  tables: [
+    Ledgers,
+    Accounts,
+    Categories,
+    Transactions,
+    FxRates,
+    Budgets,
+    AppSettings,
+  ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
@@ -159,7 +188,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.open() : super(_openConnection());
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -186,6 +215,9 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 3) {
         await m.addColumn(transactions, transactions.excludeFromReport);
+      }
+      if (from < 4) {
+        await m.createTable(budgets);
       }
     },
   );
@@ -630,6 +662,71 @@ class AppDatabase extends _$AppDatabase {
   }
 
   // ---------------------------------------------------------------------
+  // Budgets
+  // ---------------------------------------------------------------------
+
+  /// Every budget row of [ledgerId], oldest start month first.
+  Stream<List<Budget>> watchBudgets(String ledgerId) {
+    final q = select(budgets)
+      ..where((b) => b.deleted.equals(false) & b.ledgerId.equals(ledgerId))
+      ..orderBy([(b) => OrderingTerm.asc(b.startMonth)]);
+    return q.watch();
+  }
+
+  Future<List<Budget>> getBudgets(String ledgerId) {
+    final q = select(budgets)
+      ..where((b) => b.deleted.equals(false) & b.ledgerId.equals(ledgerId))
+      ..orderBy([(b) => OrderingTerm.asc(b.startMonth)]);
+    return q.get();
+  }
+
+  /// Sets [categoryId]'s budget from [month] onward ([amount] null removes
+  /// it). Updates that month's row if one exists, so repeated edits in a
+  /// month don't pile up rows; earlier months keep their own rows.
+  Future<void> setBudget({
+    required String ledgerId,
+    required String categoryId,
+    required DateTime month,
+    required double? amount,
+    String currency = 'UGX',
+    required String Function() newId,
+  }) async {
+    final start = DateTime.utc(month.year, month.month);
+    final now = DateTime.now().toUtc();
+    final existing =
+        await (select(budgets)..where(
+              (b) =>
+                  b.deleted.equals(false) &
+                  b.ledgerId.equals(ledgerId) &
+                  b.categoryId.equals(categoryId) &
+                  b.startMonth.equals(start),
+            ))
+            .getSingleOrNull();
+    if (existing == null) {
+      await into(budgets).insert(
+        BudgetsCompanion.insert(
+          id: newId(),
+          ledgerId: Value(ledgerId),
+          categoryId: categoryId,
+          startMonth: start,
+          amount: Value(amount),
+          currency: Value(currency),
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      return;
+    }
+    await (update(budgets)..where((b) => b.id.equals(existing.id))).write(
+      BudgetsCompanion(
+        amount: Value(amount),
+        currency: Value(currency),
+        updatedAt: Value(now),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
   // Settings
   // ---------------------------------------------------------------------
 
@@ -645,6 +742,29 @@ class AppDatabase extends _$AppDatabase {
       AppSettingsCompanion.insert(key: key, value: value),
     );
   }
+}
+
+/// The budget in force for each category in [month]: the latest row whose
+/// start month is on or before it. Categories whose latest row has no
+/// amount (budget removed) are left out.
+Map<String, ({double amount, String currency})> effectiveBudgets(
+  Iterable<Budget> rows,
+  DateTime month,
+) {
+  final target = DateTime.utc(month.year, month.month);
+  final latest = <String, Budget>{};
+  for (final r in rows) {
+    if (r.deleted || r.startMonth.isAfter(target)) continue;
+    final current = latest[r.categoryId];
+    if (current == null || r.startMonth.isAfter(current.startMonth)) {
+      latest[r.categoryId] = r;
+    }
+  }
+  return {
+    for (final e in latest.entries)
+      if (e.value.amount != null)
+        e.key: (amount: e.value.amount!, currency: e.value.currency),
+  };
 }
 
 LazyDatabase _openConnection() {
