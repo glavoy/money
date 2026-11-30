@@ -101,7 +101,5 @@ supabase/x-rates.csv
 *.tmp
 *.bak
 
-# Local analytics runtime and personal exports
-analytics/data/
-analytics/node_modules/
-analytics/dist/
+# Unused local analytics experiment
+analytics/
