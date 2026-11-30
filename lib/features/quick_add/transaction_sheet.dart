@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
 import '../../data/database.dart';
+import '../../shared/category_picker.dart';
 import '../../shared/currency.dart';
 import '../../shared/providers.dart';
 import '../../sync/sync_service.dart';
@@ -201,19 +202,6 @@ class _TransactionSheetState extends ConsumerState<_TransactionSheet> {
       ..showSnackBar(
         SnackBar(content: Text(message), duration: const Duration(seconds: 1)),
       );
-  }
-
-  /// Categories ranked by recent usage, most-used first; falls back to the
-  /// user-defined sort order when counts tie (or no history exists yet).
-  List<Category> _rankedCategories(
-    List<Category> categories,
-    Map<String, int> usage,
-  ) {
-    return [...categories]..sort((a, b) {
-      final byUsage = (usage[b.id] ?? 0).compareTo(usage[a.id] ?? 0);
-      if (byUsage != 0) return byUsage;
-      return a.sortOrder.compareTo(b.sortOrder);
-    });
   }
 
   void _tapKey(String key) {
@@ -544,7 +532,7 @@ class _TransactionSheetState extends ConsumerState<_TransactionSheet> {
 
     // Filtering happens here rather than inside the grids, because the key
     // handler needs the same visible list for Enter-to-pick.
-    final ranked = _rankedCategories(
+    final ranked = rankCategoriesByUsage(
       categories,
       ref.watch(categoryUsageProvider).value ?? {},
     );
@@ -667,6 +655,7 @@ class _TransactionSheetState extends ConsumerState<_TransactionSheet> {
                         child: TextField(
                           controller: _noteController,
                           focusNode: _noteFocus,
+                          textCapitalization: TextCapitalization.sentences,
                           decoration: const InputDecoration(
                             labelText: 'Note',
                             isDense: true,

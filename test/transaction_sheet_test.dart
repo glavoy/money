@@ -108,9 +108,9 @@ void main() {
     await tester.pumpAndSettle();
 
     final tx = await tester.runAsync(
-      () => (db.select(db.transactions)
-            ..where((t) => t.id.equals('same-currency-transfer-edit')))
-          .getSingle(),
+      () => (db.select(
+        db.transactions,
+      )..where((t) => t.id.equals('same-currency-transfer-edit'))).getSingle(),
     );
     expect(tx!.amount, 2000000);
     expect(tx.toAmount, 2000000);
@@ -278,14 +278,14 @@ void main() {
               updatedAt: now,
             ),
           );
-          await (db.update(db.categories)
-                ..where((c) => c.id.equals('cat-expense-food')))
-              .write(
-                CategoriesCompanion(
-                  archived: const Value(true),
-                  updatedAt: Value(now),
-                ),
-              );
+          await (db.update(
+            db.categories,
+          )..where((c) => c.id.equals('cat-expense-food'))).write(
+            CategoriesCompanion(
+              archived: const Value(true),
+              updatedAt: Value(now),
+            ),
+          );
         },
       );
 
@@ -307,9 +307,9 @@ void main() {
       expect(find.text('Pick a category'), findsNothing);
 
       final tx = await tester.runAsync(
-        () => (db.select(db.transactions)
-              ..where((t) => t.id.equals('archived-category-edit')))
-            .getSingle(),
+        () => (db.select(
+          db.transactions,
+        )..where((t) => t.id.equals('archived-category-edit'))).getSingle(),
       );
       expect(tx!.amount, 5000);
       expect(tx.categoryId, 'cat-expense-food');
@@ -581,6 +581,21 @@ void main() {
     final txs = await tester.runAsync(() => db.select(db.transactions).get());
     expect(txs!.single.accountId, 'acc-mtn');
     expect(txs.single.amount, 3000);
+
+    await tearDownTree(tester);
+  });
+
+  testWidgets('the note field starts with a capital letter', (tester) async {
+    await pumpApp(tester);
+    await openAddSheet(tester);
+
+    await tester.tap(find.byTooltip('Note'));
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Note'),
+    );
+    expect(field.textCapitalization, TextCapitalization.sentences);
 
     await tearDownTree(tester);
   });

@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../data/database.dart';
 import '../../shared/currency.dart';
 import '../../shared/providers.dart';
+import '../../shared/transaction_filters.dart';
 import '../../sync/sync_service.dart';
 import '../export/csv_export.dart';
 import '../quick_add/transaction_sheet.dart';
@@ -185,6 +186,10 @@ class AccountLedgerScreen extends ConsumerStatefulWidget {
 class _AccountLedgerScreenState extends ConsumerState<AccountLedgerScreen> {
   bool _exporting = false;
 
+  /// All history by default, so the unfiltered ledger shows every entry.
+  static const _defaultFilter = TxFilter(datePreset: DatePreset.allHistory);
+  var _filter = _defaultFilter;
+
   @override
   Widget build(BuildContext context) {
     final account = widget.account;
@@ -249,6 +254,14 @@ class _AccountLedgerScreenState extends ConsumerState<AccountLedgerScreen> {
             running += _effect(t, account.id);
             runningAfter[t.id] = running;
           }
+          // Filtered for display only: the running balance above has to be
+          // computed over every entry, or each row's balance would be wrong.
+          final filtering = _filter != _defaultFilter;
+          final shown = filtering ? txs.where(_filter.matches).toList() : txs;
+          var net = 0.0;
+          for (final t in shown) {
+            net += _effect(t, account.id);
+          }
           return Column(
             children: [
               Padding(
@@ -282,11 +295,40 @@ class _AccountLedgerScreenState extends ConsumerState<AccountLedgerScreen> {
                   ),
                 ),
               ),
+              TransactionFilterBar(
+                filter: _filter,
+                defaultFilter: _defaultFilter,
+                onChanged: (f) => setState(() => _filter = f),
+                categoryName: categoryById[_filter.categoryId]?.name,
+              ),
+              if (filtering && shown.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '${shown.length} transaction${shown.length == 1 ? '' : 's'}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      Text(
+                        'Net ${net >= 0 ? '+' : '−'}${formatMoney(net.abs(), currency)}',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               Expanded(
-                child: txs.isEmpty
+                child: shown.isEmpty
                     ? Center(
                         child: Text(
-                          'No transactions on this account',
+                          filtering
+                              ? 'No matching transactions'
+                              : 'No transactions on this account',
                           style: theme.textTheme.bodyLarge?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
@@ -295,9 +337,9 @@ class _AccountLedgerScreenState extends ConsumerState<AccountLedgerScreen> {
                     : ListView.builder(
                         // Clears the add-transaction FAB.
                         padding: const EdgeInsets.only(bottom: 88),
-                        itemCount: txs.length,
+                        itemCount: shown.length,
                         itemBuilder: (context, i) {
-                          final t = txs[i];
+                          final t = shown[i];
                           final effect = _effect(t, account.id);
                           final title = switch (t.kind) {
                             TxKind.transfer =>

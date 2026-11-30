@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../data/database.dart';
 import '../../shared/currency.dart';
 import '../../shared/providers.dart';
+import '../../shared/transaction_filters.dart';
 import '../../shared/widgets.dart';
 import '../quick_add/transaction_sheet.dart';
 
@@ -16,21 +17,7 @@ class TransactionsScreen extends ConsumerStatefulWidget {
 }
 
 class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
-  static const _historyPageMonths = 12;
-
-  String? _accountId;
-  String? _categoryId;
-  String? _kind;
-  _DatePreset _datePreset = _DatePreset.recentMonths;
-  DateTimeRange? _customRange;
-  int _recentMonths = _historyPageMonths;
-
-  bool get _hasFilters =>
-      _accountId != null ||
-      _categoryId != null ||
-      _kind != null ||
-      _datePreset != _DatePreset.recentMonths ||
-      _recentMonths != _historyPageMonths;
+  var _filter = const TxFilter();
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +40,6 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
     // only for the account filter picker.
     final accountById = {for (final a in everyAccount) a.id: a};
     final categoryById = {for (final c in categories) c.id: c};
-    final range = _effectiveRange();
 
     return Scaffold(
       floatingActionButton: FloatingActionButton(
@@ -61,122 +47,29 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
         onPressed: () => showTransactionSheet(
           context,
           ref,
-          initialAccountId: _accountId,
-          initialKind: _kind,
+          initialAccountId: _filter.accountId,
+          initialKind: _filter.kind,
         ),
         child: const Icon(Icons.add),
       ),
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-            child: SegmentedButton<String?>(
-              segments: const [
-                ButtonSegment(value: null, label: Text('All')),
-                ButtonSegment(value: TxKind.income, label: Text('Income')),
-                ButtonSegment(value: TxKind.expense, label: Text('Expense')),
-                ButtonSegment(value: TxKind.transfer, label: Text('Transfer')),
-              ],
-              selected: {_kind},
-              showSelectedIcon: false,
-              onSelectionChanged: (s) => setState(() => _kind = s.first),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        FilterChip(
-                          label: Text(_dateLabel(range)),
-                          selected: _datePreset != _DatePreset.allHistory,
-                          onSelected: (_) => _pickDatePreset(context),
-                        ),
-                        const SizedBox(width: 6),
-                        FilterChip(
-                          label: Text(
-                            _accountId == null
-                                ? 'All accounts'
-                                : accountById[_accountId]?.name ?? '?',
-                          ),
-                          selected: _accountId != null,
-                          onSelected: (_) async {
-                            final id = await _pickFromList(context, 'Account', [
-                              for (final a in accounts) (a.id, a.name),
-                            ]);
-                            if (id != null) {
-                              setState(() => _accountId = id == '' ? null : id);
-                            }
-                          },
-                        ),
-                        const SizedBox(width: 6),
-                        FilterChip(
-                          label: Text(
-                            _categoryId == null
-                                ? 'All categories'
-                                : categoryById[_categoryId]?.name ?? '?',
-                          ),
-                          selected: _categoryId != null,
-                          onSelected: (_) async {
-                            final id =
-                                await _pickFromList(context, 'Category', [
-                                  for (final c in categories.where(
-                                    (c) => !c.archived,
-                                  ))
-                                    (c.id, c.name),
-                                ]);
-                            if (id != null) {
-                              setState(
-                                () => _categoryId = id == '' ? null : id,
-                              );
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (_hasFilters)
-                  IconButton(
-                    tooltip: 'Clear filters',
-                    icon: const Icon(Icons.filter_alt_off_outlined),
-                    onPressed: () => setState(() {
-                      _accountId = null;
-                      _categoryId = null;
-                      _kind = null;
-                      _datePreset = _DatePreset.recentMonths;
-                      _customRange = null;
-                      _recentMonths = _historyPageMonths;
-                    }),
-                  ),
-              ],
-            ),
+          TransactionFilterBar(
+            filter: _filter,
+            onChanged: (f) => setState(() => _filter = f),
+            accounts: accounts,
+            accountName: accountById[_filter.accountId]?.name,
+            categoryName: categoryById[_filter.categoryId]?.name,
           ),
           Expanded(
             child: StreamBuilder<List<Transaction>>(
               stream: db.watchTransactions(
                 ledgerId: ledgerId,
-                from: range == null
-                    ? null
-                    : DateTime.utc(
-                        range.start.year,
-                        range.start.month,
-                        range.start.day,
-                      ),
-                to: range == null
-                    ? null
-                    : DateTime.utc(
-                        range.end.year,
-                        range.end.month,
-                        range.end.day,
-                      ),
-                accountId: _accountId,
-                categoryId: _categoryId,
-                kind: _kind,
+                from: _filter.fromUtc,
+                to: _filter.toUtc,
+                accountId: _filter.accountId,
+                categoryId: _filter.categoryId,
+                kind: _filter.kind,
                 limit: null,
               ),
               builder: (context, snapshot) {
@@ -201,7 +94,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
                           ),
-                          if (_canLoadOlder) ...[
+                          if (_filter.canLoadOlder) ...[
                             const SizedBox(height: 16),
                             OutlinedButton.icon(
                               onPressed: _loadOlder,
@@ -288,7 +181,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                       child: ListView.builder(
                         // Clears the add-transaction FAB.
                         padding: const EdgeInsets.only(bottom: 88),
-                        itemCount: days.length + (_canLoadOlder ? 1 : 0),
+                        itemCount: days.length + (_filter.canLoadOlder ? 1 : 0),
                         itemBuilder: (context, i) {
                           if (i == days.length) {
                             return Padding(
@@ -393,166 +286,13 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
     return DateFormat('EEEE d MMMM yyyy').format(day);
   }
 
-  bool get _canLoadOlder => _datePreset == _DatePreset.recentMonths;
-
   void _loadOlder() {
-    setState(() => _recentMonths += _historyPageMonths);
-  }
-
-  DateTimeRange? _effectiveRange() {
-    final now = DateTime.now();
-    final today = DateTime.utc(now.year, now.month, now.day);
-    final tomorrow = today.add(const Duration(days: 1));
-
-    return switch (_datePreset) {
-      _DatePreset.recentMonths => DateTimeRange(
-        start: _addMonths(tomorrow, -_recentMonths),
-        end: tomorrow,
-      ),
-      _DatePreset.last30Days => DateTimeRange(
-        start: tomorrow.subtract(const Duration(days: 30)),
-        end: tomorrow,
-      ),
-      _DatePreset.last3Months => DateTimeRange(
-        start: _addMonths(tomorrow, -3),
-        end: tomorrow,
-      ),
-      _DatePreset.thisYear => DateTimeRange(
-        start: DateTime.utc(today.year),
-        end: tomorrow,
-      ),
-      _DatePreset.lastYear => DateTimeRange(
-        start: DateTime.utc(today.year - 1),
-        end: DateTime.utc(today.year),
-      ),
-      _DatePreset.custom => _customRange,
-      _DatePreset.allHistory => null,
-    };
-  }
-
-  String _dateLabel(DateTimeRange? range) {
-    return switch (_datePreset) {
-      _DatePreset.recentMonths =>
-        _recentMonths == _historyPageMonths
-            ? 'Last 12 months'
-            : 'Last $_recentMonths months',
-      _DatePreset.last30Days => 'Last 30 days',
-      _DatePreset.last3Months => 'Last 3 months',
-      _DatePreset.thisYear => 'This year',
-      _DatePreset.lastYear => 'Last year',
-      _DatePreset.allHistory => 'All history',
-      _DatePreset.custom =>
-        range == null
-            ? 'Custom range'
-            : '${DateFormat('d MMM yy').format(range.start)} – ${DateFormat('d MMM yy').format(range.end)}',
-    };
-  }
-
-  Future<void> _pickDatePreset(BuildContext context) async {
-    final picked = await showModalBottomSheet<_DatePreset>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: Text(
-                'Date range',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-            for (final preset in _DatePreset.values)
-              ListTile(
-                selected: preset == _datePreset,
-                title: Text(_presetLabel(preset)),
-                trailing: preset == _datePreset
-                    ? const Icon(Icons.check)
-                    : null,
-                onTap: () => Navigator.pop(context, preset),
-              ),
-          ],
-        ),
+    setState(
+      () => _filter = _filter.copyWith(
+        recentMonths: _filter.recentMonths + TxFilter.pageMonths,
       ),
     );
-    if (picked == null) return;
-    if (!context.mounted) return;
-
-    if (picked == _DatePreset.custom) {
-      final initialRange = _customRange ?? _effectiveRange();
-      final custom = await showDateRangePicker(
-        context: context,
-        firstDate: DateTime(2000),
-        lastDate: DateTime.now().add(const Duration(days: 1)),
-        initialDateRange: initialRange,
-      );
-      if (custom == null) return;
-      setState(() {
-        _datePreset = picked;
-        _customRange = custom;
-      });
-      return;
-    }
-
-    setState(() {
-      _datePreset = picked;
-      _recentMonths = _historyPageMonths;
-    });
   }
-}
-
-enum _DatePreset {
-  recentMonths,
-  last30Days,
-  last3Months,
-  thisYear,
-  lastYear,
-  allHistory,
-  custom,
-}
-
-String _presetLabel(_DatePreset preset) {
-  return switch (preset) {
-    _DatePreset.recentMonths => 'Last 12 months',
-    _DatePreset.last30Days => 'Last 30 days',
-    _DatePreset.last3Months => 'Last 3 months',
-    _DatePreset.thisYear => 'This year',
-    _DatePreset.lastYear => 'Last year',
-    _DatePreset.allHistory => 'All history',
-    _DatePreset.custom => 'Custom range',
-  };
-}
-
-DateTime _addMonths(DateTime date, int months) {
-  return DateTime.utc(date.year, date.month + months, date.day);
-}
-
-Future<String?> _pickFromList(
-  BuildContext context,
-  String title,
-  List<(String, String)> items,
-) {
-  return showModalBottomSheet<String>(
-    context: context,
-    builder: (context) => SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        children: [
-          ListTile(
-            title: Text(title, style: Theme.of(context).textTheme.titleMedium),
-          ),
-          ListTile(
-            title: const Text('All'),
-            onTap: () => Navigator.pop(context, ''),
-          ),
-          for (final (id, name) in items)
-            ListTile(
-              title: Text(name),
-              onTap: () => Navigator.pop(context, id),
-            ),
-        ],
-      ),
-    ),
-  );
 }
 
 class _TransactionTile extends ConsumerWidget {

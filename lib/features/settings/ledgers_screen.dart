@@ -95,6 +95,7 @@ class LedgersScreen extends ConsumerWidget {
         content: TextField(
           controller: nameController,
           autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
           decoration: const InputDecoration(labelText: 'Name'),
         ),
         actions: [

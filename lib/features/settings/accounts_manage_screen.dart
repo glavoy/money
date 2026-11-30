@@ -62,6 +62,7 @@ class AccountsManageScreen extends ConsumerWidget {
                 TextField(
                   controller: nameController,
                   autofocus: true,
+                  textCapitalization: TextCapitalization.sentences,
                   decoration: const InputDecoration(labelText: 'Name'),
                 ),
                 const SizedBox(height: 12),
