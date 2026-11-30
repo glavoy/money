@@ -199,6 +199,19 @@ void main() {
       find.descendant(of: table, matching: find.text('Total')),
       findsOneWidget,
     );
+    // Averages over the 12 months: food 12,000/12, beer 8,000/12.
+    expect(
+      find.descendant(of: table, matching: find.text('Avg')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: table, matching: find.text('1,000')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: table, matching: find.text('1,667')),
+      findsOneWidget,
+    );
     // house wasn't picked, so it's not in the comparison.
     expect(find.byKey(const ValueKey('report-category-house')), findsNothing);
 
@@ -206,6 +219,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('All categories'), findsOneWidget);
     expect(find.byKey(const ValueKey('report-category-house')), findsOneWidget);
+    // The normal monthly summary has an average row too: 70,000 / 12.
+    final avgRow = find.text('Avg');
+    await tester.ensureVisible(avgRow);
+    expect(avgRow, findsOneWidget);
+    expect(find.text('5,833'), findsOneWidget);
 
     await tearDownTree(tester);
   });

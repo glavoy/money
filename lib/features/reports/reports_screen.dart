@@ -502,6 +502,24 @@ class _ReportBody extends StatelessWidget {
   }
 }
 
+/// How many of [buckets] have started, so averages for the current period
+/// aren't diluted by months or years that haven't happened yet. At least 1.
+int startedBuckets(List<ReportBucket> buckets) {
+  final now = DateTime.now();
+  final today = DateTime.utc(now.year, now.month, now.day);
+  final n = buckets.where((b) => !b.from.isAfter(today)).length;
+  return n == 0 ? 1 : n;
+}
+
+/// Mean of the first [count] values (the buckets that have started).
+double averageOf(List<double> values, int count) =>
+    values.take(count).fold(0.0, (sum, v) => sum + v) / count;
+
+/// Bold, ruled-off look for a table's average row.
+BoxDecoration averageRowDecoration(ThemeData theme) => BoxDecoration(
+  border: Border(top: BorderSide(color: theme.colorScheme.outlineVariant)),
+);
+
 /// Colour of the slice for the category at [rank], honouring an explicit
 /// category colour when the ranked entry carries one.
 Color sliceColor(int rank, List<Color> colors, ColorScheme scheme) =>
@@ -751,6 +769,16 @@ class _SummaryTable extends StatelessWidget {
     final showSpent = view != ReportView.income;
     final showIncome = view != ReportView.expenses;
     final showNet = view == ReportView.both;
+    final started = startedBuckets(data.buckets);
+    final avgSpent = averageOf([
+      for (final b in data.buckets) b.expense,
+    ], started);
+    final avgIncome = averageOf([
+      for (final b in data.buckets) b.income,
+    ], started);
+    final bold = theme.textTheme.bodyMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
     Widget header(String text) => Text(
       text,
       textAlign: TextAlign.right,
@@ -766,7 +794,8 @@ class _SummaryTable extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Table(
-          columnWidths: const {0: FixedColumnWidth(48)},
+          // Sized to its labels: rolling periods use "Jan 26".
+          columnWidths: const {0: IntrinsicColumnWidth()},
           children: [
             TableRow(
               children: [
@@ -792,6 +821,23 @@ class _SummaryTable extends StatelessWidget {
                     ),
                 ],
               ),
+            TableRow(
+              key: const ValueKey('report-average-row'),
+              decoration: averageRowDecoration(theme),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, bottom: 4, right: 8),
+                  child: Text('Avg', style: bold),
+                ),
+                if (showSpent) amount(avgSpent, style: bold),
+                if (showIncome) amount(avgIncome, style: bold),
+                if (showNet)
+                  amount(
+                    avgIncome - avgSpent,
+                    style: netStyle(avgIncome - avgSpent),
+                  ),
+              ],
+            ),
           ],
         ),
       ),
@@ -1162,9 +1208,7 @@ class _CategoryCompareBody extends StatelessWidget {
     final delta = prevTotal == null || prevTotal <= 0
         ? null
         : (total - prevTotal) / prevTotal;
-    final elapsed = data.buckets
-        .where((b) => !b.from.isAfter(DateTime.now().toUtc()))
-        .length;
+    final elapsed = startedBuckets(data.buckets);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1186,7 +1230,7 @@ class _CategoryCompareBody extends StatelessWidget {
             if (kindTotal > 0)
               '${(total / kindTotal * 100).toStringAsFixed(0)}% of '
                   '${isIncome ? 'income' : 'spending'}',
-            'average ${formatMoney(total / (elapsed == 0 ? 1 : elapsed), currency, withCode: false)} per $unitName',
+            'average ${formatMoney(total / elapsed, currency, withCode: false)} per $unitName',
           ].join(' · '),
           textAlign: TextAlign.center,
           style: theme.textTheme.bodySmall?.copyWith(
@@ -1261,7 +1305,12 @@ class _CategoryCompareBody extends StatelessWidget {
             period == ReportPeriod.all ? 'Yearly summary' : 'Monthly summary',
           ),
           const SizedBox(height: 8),
-          _CompareTable(labels: labels, series: series, currency: currency),
+          _CompareTable(
+            labels: labels,
+            series: series,
+            currency: currency,
+            started: elapsed,
+          ),
         ],
         const SizedBox(height: 24),
       ],
@@ -1344,11 +1393,15 @@ class _CompareTable extends StatelessWidget {
     required this.labels,
     required this.series,
     required this.currency,
+    required this.started,
   });
 
   final List<String> labels;
   final List<_Series> series;
   final Currency currency;
+
+  /// Buckets that have started, for the average row.
+  final int started;
 
   @override
   Widget build(BuildContext context) {
@@ -1396,6 +1449,25 @@ class _CompareTable extends StatelessWidget {
                     ),
                 ],
               ),
+            TableRow(
+              key: const ValueKey('report-average-row'),
+              decoration: averageRowDecoration(theme),
+              children: [
+                cell('Avg', style: bold, left: true),
+                for (final s in series)
+                  cell(money(averageOf(s.$3, started)), style: bold),
+                if (withTotal)
+                  cell(
+                    money(
+                      series.fold(
+                        0.0,
+                        (sum, s) => sum + averageOf(s.$3, started),
+                      ),
+                    ),
+                    style: bold,
+                  ),
+              ],
+            ),
           ],
         ),
       ),
