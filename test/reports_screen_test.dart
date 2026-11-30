@@ -184,6 +184,15 @@ void main() {
     expect(find.text('food, beer'), findsOneWidget);
     expect(find.text('2 categories'.toUpperCase()), findsOneWidget);
     expect(find.byType(LineChart), findsOneWidget);
+    // The user can switch the comparison to grouped bars and back.
+    await tester.tap(find.byTooltip('Bar chart'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LineChart), findsNothing);
+    expect(find.byType(BarChart), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('Line chart'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LineChart), findsOneWidget);
     final table = find.byKey(const ValueKey('report-compare-table'));
     await tester.ensureVisible(table);
     expect(

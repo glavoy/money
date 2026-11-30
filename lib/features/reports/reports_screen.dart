@@ -37,6 +37,9 @@ const _seriesDark = [
 List<Color> seriesColors(Brightness brightness) =>
     brightness == Brightness.dark ? _seriesDark : _seriesLight;
 
+/// How the category comparison is drawn.
+enum _ChartStyle { bar, line }
+
 class ReportsScreen extends ConsumerStatefulWidget {
   const ReportsScreen({super.key});
 
@@ -52,6 +55,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   /// Categories being compared, in the order picked; empty for the normal
   /// report. All of one kind: income in the Income view, expense otherwise.
   List<String> _categoryIds = [];
+
+  /// The user's chart choice for the comparison; null picks bars for one
+  /// category and lines for several.
+  _ChartStyle? _chartStyle;
 
   String get _categoryKind =>
       _view == ReportView.income ? TxKind.income : TxKind.expense;
@@ -255,6 +262,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 period: _period,
                 view: _view,
                 categoryIds: _categoryIds,
+                chartStyle: _chartStyle,
+                onChartStyle: (style) => setState(() => _chartStyle = style),
                 onCategoryTap: (id) => _openCategory(data, id),
               );
             },
@@ -282,6 +291,8 @@ class _ReportBody extends StatelessWidget {
     required this.period,
     required this.view,
     required this.categoryIds,
+    required this.chartStyle,
+    required this.onChartStyle,
     required this.onCategoryTap,
   });
 
@@ -290,6 +301,8 @@ class _ReportBody extends StatelessWidget {
   final ReportPeriod period;
   final ReportView view;
   final List<String> categoryIds;
+  final _ChartStyle? chartStyle;
+  final ValueChanged<_ChartStyle> onChartStyle;
   final ValueChanged<String> onCategoryTap;
 
   /// Sub-periods that have started, so averages for the current period are
@@ -323,6 +336,10 @@ class _ReportBody extends StatelessWidget {
         isIncome: view == ReportView.income,
         categoryIds: categoryIds,
         unitName: _unitName,
+        chartStyle:
+            chartStyle ??
+            (categoryIds.length == 1 ? _ChartStyle.bar : _ChartStyle.line),
+        onChartStyle: onChartStyle,
         onCategoryTap: onCategoryTap,
       );
     }
@@ -683,23 +700,29 @@ class _ChartLegend extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Row(
+    // Wraps: four category names don't fit one line on a small phone.
+    return Wrap(
+      spacing: 12,
+      runSpacing: 4,
       children: [
-        for (final (label, color) in entries) ...[
-          Container(
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+        for (final (label, color) in entries)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(width: 12),
-        ],
       ],
     );
   }
@@ -861,9 +884,19 @@ class _BucketChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     if (labels.isEmpty) return const SizedBox.shrink();
-    final many = labels.length > 15;
     final paired = series.length > 1;
-    final barWidth = paired ? (many ? 4.0 : 8.0) : (many ? 6.0 : 14.0);
+    // Sized from the space available, so up to four categories across 24
+    // months still fit without bars overlapping.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final slots = labels.length * series.length;
+        final barWidth = (constraints.maxWidth / slots * 0.6).clamp(1.5, 14.0);
+        return _chart(theme, paired, barWidth);
+      },
+    );
+  }
+
+  Widget _chart(ThemeData theme, bool paired, double barWidth) {
     return BarChart(
       BarChartData(
         alignment: BarChartAlignment.spaceAround,
@@ -898,7 +931,7 @@ class _BucketChart extends StatelessWidget {
           for (var i = 0; i < labels.length; i++)
             BarChartGroupData(
               x: i,
-              barsSpace: 2,
+              barsSpace: paired ? (barWidth / 4).clamp(0.5, 2.0) : 2,
               barRods: [
                 for (final (_, color, values) in series)
                   BarChartRodData(
@@ -1089,6 +1122,8 @@ class _CategoryCompareBody extends StatelessWidget {
     required this.isIncome,
     required this.categoryIds,
     required this.unitName,
+    required this.chartStyle,
+    required this.onChartStyle,
     required this.onCategoryTap,
   });
 
@@ -1098,6 +1133,8 @@ class _CategoryCompareBody extends StatelessWidget {
   final bool isIncome;
   final List<String> categoryIds;
   final String unitName;
+  final _ChartStyle chartStyle;
+  final ValueChanged<_ChartStyle> onChartStyle;
   final ValueChanged<String> onCategoryTap;
 
   @override
@@ -1165,7 +1202,33 @@ class _CategoryCompareBody extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 20),
-        SectionLabel('By $unitName'),
+        Row(
+          children: [
+            Expanded(child: SectionLabel('By $unitName')),
+            SegmentedButton<_ChartStyle>(
+              key: const ValueKey('report-chart-style'),
+              segments: const [
+                ButtonSegment(
+                  value: _ChartStyle.bar,
+                  icon: Icon(Icons.bar_chart, size: 18),
+                  tooltip: 'Bar chart',
+                ),
+                ButtonSegment(
+                  value: _ChartStyle.line,
+                  icon: Icon(Icons.show_chart, size: 18),
+                  tooltip: 'Line chart',
+                ),
+              ],
+              selected: {chartStyle},
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity(horizontal: -4, vertical: -4),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onSelectionChanged: (s) => onChartStyle(s.first),
+            ),
+          ],
+        ),
         const SizedBox(height: 8),
         if (series.length > 1) ...[
           _ChartLegend(entries: [for (final s in series) (s.$1, s.$2)]),
@@ -1173,7 +1236,7 @@ class _CategoryCompareBody extends StatelessWidget {
         ],
         SizedBox(
           height: 200,
-          child: series.length == 1
+          child: chartStyle == _ChartStyle.bar
               ? _BucketChart(labels: labels, series: series, currency: currency)
               : _CategoryLineChart(
                   labels: labels,
