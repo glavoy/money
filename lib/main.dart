@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'data/database.dart';
 import 'features/accounts/accounts_screen.dart';
+import 'features/budget/budget_editor_screen.dart';
+import 'features/budget/budget_screen.dart';
 import 'features/quick_add/transaction_sheet.dart';
 import 'features/reports/reports_screen.dart';
 import 'features/settings/settings_screen.dart';
@@ -137,7 +139,29 @@ class _HomeShellState extends ConsumerState<HomeShell>
   int _index = 0;
   Timer? _periodicSyncTimer;
 
-  static const _titles = ['History', 'Accounts', '', 'Reports', 'Settings'];
+  static const _titles = ['History', 'Accounts', '', 'Reports', 'Budget'];
+  static const _budgetIndex = 4;
+
+  /// Settings lives behind the gear in the app bar rather than a tab: it's
+  /// set-up you rarely visit, and the slot went to Budget.
+  void _openSettings() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Settings')),
+          body: const SafeArea(child: SettingsScreen()),
+        ),
+      ),
+    );
+  }
+
+  void _openBudgetEditor() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const BudgetEditorScreen()),
+    );
+  }
 
   @override
   void initState() {
@@ -187,10 +211,25 @@ class _HomeShellState extends ConsumerState<HomeShell>
       AccountsScreen(),
       SizedBox.shrink(), // Nav slot 2 opens the add sheet; never shown.
       ReportsScreen(),
-      SettingsScreen(),
+      BudgetScreen(embedded: true),
     ];
     return Scaffold(
-      appBar: AppBar(title: _LedgerTitle(title: _titles[_index])),
+      appBar: AppBar(
+        title: _LedgerTitle(title: _titles[_index]),
+        actions: [
+          if (_index == _budgetIndex)
+            TextButton.icon(
+              onPressed: _openBudgetEditor,
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              label: const Text('Edit budget'),
+            ),
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: _openSettings,
+          ),
+        ],
+      ),
       body: SafeArea(child: screens[_index]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
@@ -216,9 +255,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
             label: 'Reports',
           ),
           NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
+            icon: Icon(Icons.savings_outlined),
+            selectedIcon: Icon(Icons.savings),
+            label: 'Budget',
           ),
         ],
       ),

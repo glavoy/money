@@ -2,8 +2,19 @@ import '../../data/database.dart';
 import '../../shared/currency.dart';
 import '../reports/report_data.dart';
 
-/// Whether the budget screen looks at one month or January to that month.
-enum BudgetMode { month, ytd }
+/// What period the budget screen compares.
+enum BudgetMode {
+  /// One month.
+  month,
+
+  /// January up to the selected month, stepped a month at a time, to watch
+  /// the year build up (e.g. Jan–Jun for a mid-year check).
+  ytd,
+
+  /// A whole year, stepped a year at a time: January to December for past
+  /// years, January to now for the current one.
+  year,
+}
 
 /// How a category is tracking against its budget.
 enum BudgetStatus {

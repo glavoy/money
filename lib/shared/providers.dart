@@ -95,6 +95,13 @@ final incomeCategoriesProvider = StreamProvider<List<Category>>((ref) {
       .watchCategories(ledgerId: ledgerId, kind: CategoryKind.income);
 });
 
+/// Every budget row of the selected ledger; budget screens watch it so
+/// they refresh on edits and on rows arriving by sync.
+final budgetsProvider = StreamProvider<List<Budget>>((ref) {
+  final ledgerId = ref.watch(selectedLedgerProvider);
+  return ref.watch(databaseProvider).watchBudgets(ledgerId);
+});
+
 final allCategoriesProvider = StreamProvider<List<Category>>((ref) {
   final ledgerId = ref.watch(selectedLedgerProvider);
   return ref

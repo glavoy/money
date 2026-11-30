@@ -21,6 +21,103 @@ double? parseBudgetAmount(String text) {
   return double.tryParse(cleaned);
 }
 
+/// Asks for one category's monthly budget (UGX) from [month] onward.
+/// Returns the new amount (null = remove the budget), or null when
+/// cancelled.
+Future<({double? amount})?> showBudgetAmountDialog(
+  BuildContext context, {
+  required String categoryName,
+  required DateTime month,
+  double? current,
+}) {
+  return showDialog<({double? amount})>(
+    context: context,
+    builder: (context) => _BudgetAmountDialog(
+      categoryName: categoryName,
+      month: month,
+      current: current,
+    ),
+  );
+}
+
+class _BudgetAmountDialog extends StatefulWidget {
+  const _BudgetAmountDialog({
+    required this.categoryName,
+    required this.month,
+    required this.current,
+  });
+
+  final String categoryName;
+  final DateTime month;
+  final double? current;
+
+  @override
+  State<_BudgetAmountDialog> createState() => _BudgetAmountDialogState();
+}
+
+class _BudgetAmountDialogState extends State<_BudgetAmountDialog> {
+  late final _controller = TextEditingController(
+    text: widget.current == null
+        ? ''
+        : NumberFormat('#,##0').format(widget.current),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.categoryName),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            key: const ValueKey('budget-amount-field'),
+            controller: _controller,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9,.]')),
+            ],
+            decoration: const InputDecoration(
+              labelText: 'Monthly budget',
+              suffixText: budgetCurrency,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Applies from ${DateFormat('MMMM yyyy').format(widget.month)} '
+            'onward; earlier months keep their budget.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+      actions: [
+        if (widget.current != null)
+          TextButton(
+            onPressed: () => Navigator.pop(context, (amount: null)),
+            child: const Text('Remove'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, (
+            amount: parseBudgetAmount(_controller.text),
+          )),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
 /// Sets a monthly budget per expense category for the selected ledger.
 /// Changes apply from the current month onward; earlier months keep the
 /// budget they had.

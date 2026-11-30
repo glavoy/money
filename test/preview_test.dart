@@ -191,7 +191,7 @@ void main() {
     (1, 'history'),
     (2, 'accounts'),
     (3, 'reports'),
-    (4, 'settings'),
+    (4, 'budget'),
   ]) {
     testWidgets('preview $name', (tester) async {
       final db = await tester.runAsync(_sampleDb);

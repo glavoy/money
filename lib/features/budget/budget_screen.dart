@@ -9,6 +9,10 @@ import '../../shared/widgets.dart';
 import '../quick_add/transaction_sheet.dart';
 import 'budget_data.dart';
 import 'budget_editor_screen.dart';
+import '../../sync/sync_service.dart';
+
+/// Returned by the category sheet's "Change budget" button.
+const _changeBudget = 'change-budget';
 
 /// Colour for a budget status: green on track, amber ahead of pace, red
 /// over. Amber comes from the report palette's yellow slot.
@@ -24,9 +28,13 @@ Color budgetStatusColor(BudgetStatus status, ThemeData theme) =>
 
 /// How this month's (or year's) spending compares with the budget.
 class BudgetScreen extends ConsumerStatefulWidget {
-  const BudgetScreen({super.key, this.initialMonth});
+  const BudgetScreen({super.key, this.initialMonth, this.embedded = false});
 
   final DateTime? initialMonth;
+
+  /// As the Budget tab: the home shell supplies the app bar (with the
+  /// ledger switcher and Edit action), so this draws only the body.
+  final bool embedded;
 
   @override
   ConsumerState<BudgetScreen> createState() => _BudgetScreenState();
@@ -36,10 +44,43 @@ class _BudgetScreenState extends ConsumerState<BudgetScreen> {
   late DateTime _month = _monthOf(widget.initialMonth ?? DateTime.now());
   BudgetMode _mode = BudgetMode.month;
 
+  /// The budget's own currency switch (UGX/USD). Starts from the app's
+  /// display currency, or UGX if that is CAD.
+  late Currency _currency = switch (ref.read(displayCurrencyProvider)) {
+    Currency.usd => Currency.usd,
+    _ => Currency.ugx,
+  };
+
   /// Bumped to recompute after edits (budgets or transactions).
   int _refresh = 0;
 
   static DateTime _monthOf(DateTime d) => DateTime.utc(d.year, d.month);
+
+  static DateTime get _thisMonth => _monthOf(DateTime.now());
+
+  /// In the Year view, a year is shown up to this month: the current month
+  /// for this year, December for any other.
+  static DateTime _yearAnchor(int year) =>
+      year == _thisMonth.year ? _thisMonth : DateTime.utc(year, 12);
+
+  /// Whether the screen is as it first opens: this month, Month view.
+  bool get _atToday => _mode == BudgetMode.month && _month == _thisMonth;
+
+  void _goToday() => setState(() {
+    _mode = BudgetMode.month;
+    _month = _thisMonth;
+  });
+
+  void _step(int delta) => setState(() {
+    _month = _mode == BudgetMode.year
+        ? _yearAnchor(_month.year + delta)
+        : DateTime.utc(_month.year, _month.month + delta);
+  });
+
+  void _setMode(BudgetMode mode) => setState(() {
+    _mode = mode;
+    if (mode == BudgetMode.year) _month = _yearAnchor(_month.year);
+  });
 
   Future<void> _edit() async {
     await Navigator.push(
@@ -54,125 +95,229 @@ class _BudgetScreenState extends ConsumerState<BudgetScreen> {
     final theme = Theme.of(context);
     final db = ref.watch(databaseProvider);
     final ledgerId = ref.watch(selectedLedgerProvider);
-    final currency = ref.watch(displayCurrencyProvider);
+    final currency = _currency;
     final ledgers = ref.watch(allLedgersProvider).value ?? [];
+    // Any budget change (here, in the editor, or pulled by sync) recomputes.
+    final budgetRows = ref.watch(budgetsProvider).value ?? const <Budget>[];
+    final budgetVersion = budgetRows.fold<int>(
+      budgetRows.length,
+      (v, b) => v ^ b.updatedAt.microsecondsSinceEpoch,
+    );
     final ledgerName = ledgers
         .where((l) => l.id == ledgerId)
         .map((l) => l.name)
         .firstOrNull;
-    final title = _mode == BudgetMode.month
-        ? DateFormat('MMMM yyyy').format(_month)
-        : _month.month == 1
-        ? 'Jan ${_month.year}'
-        : 'Jan – ${DateFormat('MMM yyyy').format(_month)}';
+    final title = switch (_mode) {
+      BudgetMode.month => DateFormat('MMMM yyyy').format(_month),
+      BudgetMode.ytd =>
+        _month.month == 1
+            ? 'Jan ${_month.year}'
+            : 'Jan – ${DateFormat('MMM yyyy').format(_month)}',
+      BudgetMode.year =>
+        _month.year == _thisMonth.year
+            ? '${_month.year} to date'
+            : '${_month.year}',
+    };
+    final isMonth = _mode != BudgetMode.year;
 
+    final body = Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: isMonth ? 'Previous month' : 'Previous year',
+                icon: const Icon(Icons.chevron_left),
+                onPressed: () => _step(-1),
+              ),
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: isMonth ? 'Next month' : 'Next year',
+                icon: const Icon(Icons.chevron_right),
+                onPressed: () => _step(1),
+              ),
+              // One compact button that flips UGX <-> USD: a two-way
+              // switch doesn't fit on a small phone.
+              OutlinedButton.icon(
+                key: const ValueKey('budget-currency'),
+                onPressed: () => setState(
+                  () => _currency = _currency == Currency.ugx
+                      ? Currency.usd
+                      : Currency.ugx,
+                ),
+                icon: const Icon(Icons.swap_horiz, size: 18),
+                label: Text(_currency == Currency.ugx ? 'UGX' : 'USD'),
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity(horizontal: -3, vertical: -3),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              // Shrinks rather than overflows with large system text.
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: SegmentedButton<BudgetMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: BudgetMode.month,
+                        label: Text('Month'),
+                      ),
+                      ButtonSegment(
+                        value: BudgetMode.ytd,
+                        label: Text('YTD'),
+                        tooltip: 'Year to date: January to the month shown',
+                      ),
+                      ButtonSegment(
+                        value: BudgetMode.year,
+                        label: Text('Year'),
+                      ),
+                    ],
+                    selected: {_mode},
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity(
+                        horizontal: -3,
+                        vertical: -3,
+                      ),
+                    ),
+                    onSelectionChanged: (s) => _setMode(s.first),
+                  ),
+                ),
+              ),
+              const Spacer(),
+              // Back to where the screen opens; only shown when away.
+              if (!_atToday)
+                TextButton.icon(
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity(horizontal: -3, vertical: -3),
+                  ),
+                  onPressed: _goToday,
+                  icon: const Icon(Icons.today_outlined, size: 18),
+                  label: const Text('Today'),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Expanded(
+          child: FutureBuilder<BudgetReport>(
+            key: ValueKey(
+              '$ledgerId-$_month-$_mode-$currency-$_refresh-$budgetVersion',
+            ),
+            future: computeBudget(
+              db: db,
+              ledgerId: ledgerId,
+              month: _month,
+              mode: _mode,
+              currency: currency,
+            ),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return Center(child: Text('${snapshot.error}'));
+              }
+              if (!snapshot.hasData) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final data = snapshot.data!;
+              if (!data.hasAnyBudget) {
+                return _EmptyBudget(
+                  ledgerName: ledgerName ?? 'this ledger',
+                  onSetUp: _edit,
+                );
+              }
+              return _BudgetBody(
+                data: data,
+                currency: currency,
+                onCategoryTap: (line) => _openCategory(data, line),
+                onSetBudget: _setBudgetFor,
+                onEditAll: _edit,
+              );
+            },
+          ),
+        ),
+      ],
+    );
+    if (widget.embedded) return body;
     return Scaffold(
       appBar: AppBar(
         title: Text(ledgerName == null ? 'Budget' : 'Budget · $ledgerName'),
         actions: [
-          IconButton(
-            tooltip: 'Edit budget',
-            icon: const Icon(Icons.edit_outlined),
+          TextButton.icon(
             onPressed: _edit,
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Edit budget'),
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: 'Previous month',
-                  icon: const Icon(Icons.chevron_left),
-                  onPressed: () => setState(
-                    () => _month = DateTime.utc(_month.year, _month.month - 1),
-                  ),
-                ),
-                Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Next month',
-                  icon: const Icon(Icons.chevron_right),
-                  onPressed: () => setState(
-                    () => _month = DateTime.utc(_month.year, _month.month + 1),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          SegmentedButton<BudgetMode>(
-            segments: const [
-              ButtonSegment(value: BudgetMode.month, label: Text('Month')),
-              ButtonSegment(value: BudgetMode.ytd, label: Text('Year to date')),
-            ],
-            selected: {_mode},
-            showSelectedIcon: false,
-            style: const ButtonStyle(
-              visualDensity: VisualDensity(horizontal: -2, vertical: -3),
-            ),
-            onSelectionChanged: (s) => setState(() => _mode = s.first),
-          ),
-          const SizedBox(height: 4),
-          Expanded(
-            child: FutureBuilder<BudgetReport>(
-              key: ValueKey('$ledgerId-$_month-$_mode-$currency-$_refresh'),
-              future: computeBudget(
-                db: db,
-                ledgerId: ledgerId,
-                month: _month,
-                mode: _mode,
-                currency: currency,
-              ),
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return Center(child: Text('${snapshot.error}'));
-                }
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final data = snapshot.data!;
-                if (!data.hasAnyBudget) {
-                  return _EmptyBudget(
-                    ledgerName: ledgerName ?? 'this ledger',
-                    onSetUp: _edit,
-                  );
-                }
-                return _BudgetBody(
-                  data: data,
-                  currency: currency,
-                  onCategoryTap: (line) => _openCategory(data, line),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
+      body: body,
     );
   }
 
   Future<void> _openCategory(BudgetReport data, BudgetLine line) async {
-    // The sheet returns the transaction tapped, edited here so the budget
-    // refreshes with the change.
-    final tx = await showModalBottomSheet<Transaction>(
+    // The sheet returns what was tapped: a transaction to edit, or a request
+    // to change this category's budget. Both are handled here, so the
+    // budget refreshes afterwards.
+    final picked = await showModalBottomSheet<Object>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (context) => _BudgetCategorySheet(data: data, line: line),
     );
-    if (tx == null || !mounted) return;
-    await showTransactionSheet(context, ref, tx: tx);
+    if (!mounted) return;
+    if (picked is Transaction) {
+      await showTransactionSheet(context, ref, tx: picked);
+      if (mounted) setState(() => _refresh++);
+    } else if (picked == _changeBudget) {
+      await _setBudgetFor(line.categoryId, line.name);
+    }
+  }
+
+  /// Sets or changes one category's budget from the current month onward.
+  Future<void> _setBudgetFor(String categoryId, String name) async {
+    final db = ref.read(databaseProvider);
+    final ledgerId = ref.read(selectedLedgerProvider);
+    final now = DateTime.now();
+    final month = DateTime.utc(now.year, now.month);
+    final current = effectiveBudgets(
+      await db.getBudgets(ledgerId),
+      month,
+    )[categoryId];
+    if (!mounted) return;
+    final result = await showBudgetAmountDialog(
+      context,
+      categoryName: name,
+      month: month,
+      current: current?.currency == budgetCurrency ? current?.amount : null,
+    );
+    if (result == null) return;
+    await db.setBudget(
+      ledgerId: ledgerId,
+      categoryId: categoryId,
+      month: month,
+      amount: result.amount,
+      currency: budgetCurrency,
+      newId: uuid.v4,
+    );
+    ref.read(syncServiceProvider).syncSilently();
     if (mounted) setState(() => _refresh++);
   }
 }
@@ -229,11 +374,17 @@ class _BudgetBody extends StatelessWidget {
     required this.data,
     required this.currency,
     required this.onCategoryTap,
+    required this.onSetBudget,
+    required this.onEditAll,
   });
 
   final BudgetReport data;
   final Currency currency;
   final ValueChanged<BudgetLine> onCategoryTap;
+
+  /// Set a budget for one category (id, name).
+  final void Function(String categoryId, String name) onSetBudget;
+  final VoidCallback onEditAll;
 
   String _paceLabel() {
     final now = DateTime.now();
@@ -243,8 +394,12 @@ class _BudgetBody extends StatelessWidget {
       final days = DateTime.utc(data.month.year, data.month.month + 1, 0).day;
       return 'day ${now.day} of $days';
     }
-    if (data.pace >= 1) return 'full period';
-    return '${(data.pace * 100).toStringAsFixed(0)}% of the period gone';
+    if (data.pace >= 1) {
+      return data.mode == BudgetMode.year
+          ? 'full year'
+          : 'Jan – ${DateFormat('MMM').format(data.month)}';
+    }
+    return 'Jan – ${DateFormat('MMM').format(data.month)} so far';
   }
 
   @override
@@ -383,20 +538,40 @@ class _BudgetBody extends StatelessWidget {
               children: [
                 for (final e in data.unbudgeted)
                   ListTile(
+                    key: ValueKey('unbudgeted-${data.report.nameOf(e.key)}'),
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     title: Text(data.report.nameOf(e.key)),
-                    trailing: Text(
-                      money(e.value),
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                    subtitle: const Text('Tap to set a budget'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          money(e.value),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.add_circle_outline,
+                          size: 20,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ],
                     ),
+                    onTap: () => onSetBudget(e.key, data.report.nameOf(e.key)),
                   ),
               ],
             ),
           ),
         ],
+        const SizedBox(height: 16),
+        OutlinedButton.icon(
+          onPressed: onEditAll,
+          icon: const Icon(Icons.edit_outlined),
+          label: const Text('Add or change budgets'),
+        ),
       ],
     );
   }
@@ -561,6 +736,15 @@ class _BudgetCategorySheet extends ConsumerWidget {
               ' · ${(line.fraction.isFinite ? line.fraction * 100 : 100).toStringAsFixed(0)}% of budget',
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.pop(context, _changeBudget),
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                label: const Text('Change budget'),
               ),
             ),
             const SizedBox(height: 8),

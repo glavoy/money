@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:money/data/database.dart';
@@ -91,12 +92,14 @@ Future<void> waitForLoad(WidgetTester tester) async {
   fail('never finished loading');
 }
 
+/// Budget is a bottom-nav tab.
 Future<void> openBudget(WidgetTester tester) async {
-  await tester.tap(find.text('Settings'));
-  await tester.pumpAndSettle();
-  await tester.ensureVisible(find.text('Budget'));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('Budget'));
+  await tester.tap(
+    find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text('Budget'),
+    ),
+  );
   await waitForLoad(tester);
 }
 
@@ -149,14 +152,41 @@ void main() {
     // house has spending but no budget.
     expect(find.textContaining('Not budgeted'), findsOneWidget);
 
-    // Reports' Month view links to it with one line.
-    await tester.pageBack();
+    // Set a budget for an unbudgeted category straight from the list.
+    await tester.tap(find.textContaining('Not budgeted'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('unbudgeted-house')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('budget-amount-field')),
+      '20000',
+    );
+    await tester.tap(find.text('Save'));
+    await waitForLoad(tester);
+    expect(find.byKey(const ValueKey('budget-row-house')), findsOneWidget);
+    expect(find.text('15,000 left'), findsOneWidget);
+
+    // Change an existing budget from its row.
+    await tester.tap(find.byKey(const ValueKey('budget-row-food')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change budget'));
+    await tester.pumpAndSettle();
+    expect(find.text('100,000'), findsOneWidget); // prefilled
+    await tester.enterText(
+      find.byKey(const ValueKey('budget-amount-field')),
+      '150,000',
+    );
+    await tester.tap(find.text('Save'));
+    await waitForLoad(tester);
+    expect(find.text('30,000 of 150,000'), findsOneWidget);
+    expect(find.text('Add or change budgets'), findsOneWidget);
+
+    // Reports' Month view links to it with one line.
     await tester.tap(find.text('Reports'));
     await waitForLoad(tester);
     await waitForLoad(tester);
     expect(find.byKey(const ValueKey('report-budget-line')), findsOneWidget);
-    expect(find.text('Budget 30,000 of 100,000'), findsOneWidget);
+    expect(find.text('Budget 35,000 of 170,000'), findsOneWidget);
 
     await tearDownTree(tester);
   });
@@ -167,6 +197,118 @@ void main() {
     await waitForLoad(tester);
     await waitForLoad(tester);
     expect(find.byKey(const ValueKey('report-budget-line')), findsNothing);
+    await tearDownTree(tester);
+  });
+
+  testWidgets('Settings opens from the gear; Budget tab has Edit budget', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    expect(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Settings'),
+      ),
+      findsNothing,
+    );
+    expect(find.text('Edit budget'), findsNothing);
+
+    await openBudget(tester);
+    expect(find.text('Edit budget'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Categories'), findsOneWidget);
+    expect(find.text('Exchange rates'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit budget'));
+    await waitForLoad(tester);
+    expect(find.byKey(const ValueKey('budget-field-food')), findsOneWidget);
+
+    await tearDownTree(tester);
+  });
+
+  testWidgets('Today resets, Year steps by year, UGX/USD switch', (
+    tester,
+  ) async {
+    final now = DateTime.now().toUtc();
+    final today = DateTime.utc(now.year, now.month, now.day);
+    await pumpApp(
+      tester,
+      seed: (db) async {
+        await db.upsertRate(
+          date: DateTime.utc(today.year, 1, 1),
+          usdUgx: 3600,
+          cadUgx: 2600,
+          source: FxSource.import,
+          newId: () => 'fx1',
+        );
+        await addTx(
+          db,
+          id: 'tx-food',
+          kind: TxKind.expense,
+          amount: 36000,
+          categoryId: seedCategoryId('food', CategoryKind.expense),
+          date: today,
+        );
+        await db.setBudget(
+          ledgerId: personalLedgerId,
+          categoryId: seedCategoryId('food', CategoryKind.expense),
+          month: DateTime.utc(today.year, 1),
+          amount: 360000,
+          newId: () => 'b1',
+        );
+      },
+    );
+    await openBudget(tester);
+    final thisMonth = DateFormat('MMMM yyyy').format(today);
+    expect(find.text(thisMonth), findsOneWidget);
+    expect(find.text('Today'), findsNothing); // already at today
+
+    await tester.tap(find.byTooltip('Previous month'));
+    await waitForLoad(tester);
+    expect(find.text(thisMonth), findsNothing);
+    expect(find.text('Today'), findsOneWidget);
+    await tester.tap(find.text('Today'));
+    await waitForLoad(tester);
+    expect(find.text(thisMonth), findsOneWidget);
+    expect(find.text('Today'), findsNothing);
+
+    // YTD steps a month at a time: back one month is January to then.
+    await tester.tap(find.text('YTD'));
+    await waitForLoad(tester);
+    final lastMonth = DateTime.utc(today.year, today.month - 1);
+    await tester.tap(find.byTooltip('Previous month'));
+    await waitForLoad(tester);
+    expect(
+      find.text(
+        lastMonth.month == 1
+            ? 'Jan ${lastMonth.year}'
+            : 'Jan – ${DateFormat('MMM yyyy').format(lastMonth)}',
+      ),
+      findsOneWidget,
+    );
+
+    // Year: this year so far, then the whole of last year.
+    await tester.tap(find.text('Year'));
+    await waitForLoad(tester);
+    expect(find.text('${today.year} to date'), findsOneWidget);
+    await tester.tap(find.byTooltip('Previous year'));
+    await waitForLoad(tester);
+    expect(find.text('${today.year - 1}'), findsOneWidget);
+    await tester.tap(find.text('Today'));
+    await waitForLoad(tester);
+    expect(find.text(thisMonth), findsOneWidget);
+
+    // The budget's own currency switch.
+    expect(find.text('36,000 of 360,000'), findsWidgets);
+    expect(find.text('UGX'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('budget-currency')));
+    await waitForLoad(tester);
+    expect(find.text('10.00 of 100.00'), findsWidgets);
+
     await tearDownTree(tester);
   });
 }

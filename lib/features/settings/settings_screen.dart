@@ -4,7 +4,6 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../shared/providers.dart';
 import '../../shared/widgets.dart';
-import '../budget/budget_screen.dart';
 import '../export/export_screen.dart';
 import '../import/import_screen.dart';
 import 'accounts_manage_screen.dart';
@@ -55,15 +54,6 @@ class SettingsScreen extends ConsumerWidget {
           onTap: () => Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const AccountsManageScreen()),
-          ),
-        ),
-        _SettingsTile(
-          icon: Icons.savings_outlined,
-          title: 'Budget',
-          subtitle: 'Monthly budget per category for this ledger',
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const BudgetScreen()),
           ),
         ),
         _SettingsTile(
