@@ -72,8 +72,8 @@ void main() {
     );
 
     expect(report.expenseTotal, 35000);
-    expect(report.byCategory.first.key, 'food');
-    expect(report.byCategory.first.value, 30000);
+    expect(report.expenseByCategory.first.key, 'food');
+    expect(report.expenseByCategory.first.value, 30000);
     expect(report.buckets.length, 31);
     expect(report.buckets[1].expense, 15000); // May 2nd
     expect(report.buckets[19].expense, 20000); // May 20th
@@ -99,7 +99,7 @@ void main() {
       );
 
       expect(report.expenseTotal, 10000);
-      expect(report.byCategory.first.value, 10000);
+      expect(report.expenseByCategory.first.value, 10000);
       expect(report.buckets[1].expense, 10000); // May 2nd
     },
   );
@@ -215,5 +215,94 @@ void main() {
     );
     expect(report.expenseTotal, 0);
     expect(report.incomeTotal, 0);
+  });
+
+  test('income is broken down by category, transfers excluded', () async {
+    final now = DateTime.now().toUtc();
+    Future<void> addIncome(
+      String id,
+      DateTime date,
+      double amount,
+      String c, {
+      bool exclude = false,
+    }) => db.upsertTransaction(
+      TransactionsCompanion.insert(
+        id: id,
+        date: date,
+        kind: TxKind.income,
+        amount: amount,
+        accountId: 'acc-cash',
+        categoryId: Value(seedCategoryId(c, CategoryKind.income)),
+        excludeFromReport: Value(exclude),
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+    await addIncome('s1', DateTime.utc(2026, 5, 1), 500000, 'Salary');
+    await addIncome('r1', DateTime.utc(2026, 5, 3), 200000, 'Rent income');
+    await addIncome('s2', DateTime.utc(2026, 5, 15), 100000, 'Salary');
+    await addIncome(
+      'x',
+      DateTime.utc(2026, 5, 4),
+      999,
+      'Salary',
+      exclude: true,
+    );
+    await addExpense('e1', DateTime.utc(2026, 5, 2), 10000);
+    await db.upsertTransaction(
+      TransactionsCompanion.insert(
+        id: 'tr1',
+        date: DateTime.utc(2026, 5, 2),
+        kind: TxKind.transfer,
+        amount: 70000,
+        accountId: 'acc-cash',
+        toAccountId: const Value('acc-mtn'),
+        toAmount: const Value(70000.0),
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+
+    final report = await computeReport(
+      db: db,
+      ledgerId: personalLedgerId,
+      period: ReportPeriod.month,
+      anchor: DateTime.utc(2026, 5, 1),
+      currency: Currency.ugx,
+    );
+
+    expect(report.incomeByCategory.map((e) => e.key), [
+      'Salary',
+      'Rent income',
+    ]);
+    expect(report.incomeByCategory.first.value, 600000);
+    expect(report.expenseByCategory.single.key, 'food');
+    // Entries hold only counted expense/income rows, newest first.
+    expect(report.entries.map((e) => e.tx.id), ['s2', 'r1', 'e1', 's1']);
+  });
+
+  test('categoryTrend spreads one category across the buckets', () async {
+    await addExpense('a', DateTime.utc(2026, 1, 10), 1000);
+    await addExpense('b', DateTime.utc(2026, 1, 20), 500);
+    await addExpense('c', DateTime.utc(2026, 3, 5), 2000);
+    await addExpense('beer', DateTime.utc(2026, 3, 6), 7000, category: 'beer');
+
+    final report = await computeReport(
+      db: db,
+      ledgerId: personalLedgerId,
+      period: ReportPeriod.year,
+      anchor: DateTime.utc(2026, 6, 1),
+      currency: Currency.ugx,
+    );
+
+    final trend = categoryTrend(report, TxKind.expense, 'food');
+    expect(trend.length, 12);
+    expect(trend[0], 1500);
+    expect(trend[1], 0);
+    expect(trend[2], 2000);
+    expect(
+      categoryEntries(report, TxKind.expense, 'food').map((e) => e.tx.id),
+      ['c', 'b', 'a'],
+    );
   });
 }

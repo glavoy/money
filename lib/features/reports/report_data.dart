@@ -3,6 +3,23 @@ import '../../shared/currency.dart';
 
 enum ReportPeriod { month, quarter, year, all }
 
+/// Which side of the books the report focuses on. [both] is the original
+/// combined view.
+enum ReportView { expenses, income, both }
+
+/// One reportable transaction, already converted to the report currency.
+class ReportEntry {
+  const ReportEntry({
+    required this.tx,
+    required this.converted,
+    required this.categoryName,
+  });
+
+  final Transaction tx;
+  final double converted;
+  final String categoryName;
+}
+
 class ReportBucket {
   ReportBucket(this.label, this.from, this.to);
   final String label;
@@ -18,7 +35,9 @@ class ReportData {
     required this.to,
     required this.expenseTotal,
     required this.incomeTotal,
-    required this.byCategory,
+    required this.expenseByCategory,
+    required this.incomeByCategory,
+    required this.entries,
     required this.buckets,
     required this.missingRates,
     this.prevExpenseTotal,
@@ -31,7 +50,12 @@ class ReportData {
   final double incomeTotal;
 
   /// Category name -> converted total, sorted descending.
-  final List<MapEntry<String, double>> byCategory;
+  final List<MapEntry<String, double>> expenseByCategory;
+  final List<MapEntry<String, double>> incomeByCategory;
+
+  /// Every expense/income entry counted in the totals, newest first, for
+  /// drilling into one category without another query or FX pass.
+  final List<ReportEntry> entries;
 
   /// Sub-period totals (days of a month, months of a quarter/year,
   /// years of the all-time view).
@@ -225,7 +249,9 @@ Future<ReportData> computeReport({
   final fx = await _loadFxTable(db, range.from, range.to);
 
   final buckets = _makeBuckets(period, range.from, range.to);
-  final byCategory = <String, double>{};
+  final expenseByCategory = <String, double>{};
+  final incomeByCategory = <String, double>{};
+  final entries = <ReportEntry>[];
   double expenseTotal = 0, incomeTotal = 0;
   var missingRates = false;
 
@@ -237,12 +263,14 @@ Future<ReportData> computeReport({
       missingRates = true;
       continue;
     }
+    final name = categoryName[t.categoryId] ?? 'Uncategorised';
+    entries.add(ReportEntry(tx: t, converted: converted, categoryName: name));
     if (t.kind == TxKind.expense) {
       expenseTotal += converted;
-      final name = categoryName[t.categoryId] ?? 'Uncategorised';
-      byCategory[name] = (byCategory[name] ?? 0) + converted;
+      expenseByCategory[name] = (expenseByCategory[name] ?? 0) + converted;
     } else {
       incomeTotal += converted;
+      incomeByCategory[name] = (incomeByCategory[name] ?? 0) + converted;
     }
     for (final b in buckets) {
       if (!t.date.isBefore(b.from) && !t.date.isAfter(b.to)) {
@@ -256,8 +284,9 @@ Future<ReportData> computeReport({
     }
   }
 
-  final sorted = byCategory.entries.toList()
-    ..sort((a, b) => b.value.compareTo(a.value));
+  List<MapEntry<String, double>> sortedDesc(Map<String, double> m) =>
+      m.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+  entries.sort((a, b) => b.tx.date.compareTo(a.tx.date));
 
   ({double expense, double income})? prev;
   if (period != ReportPeriod.all) {
@@ -277,10 +306,37 @@ Future<ReportData> computeReport({
     to: range.to,
     expenseTotal: expenseTotal,
     incomeTotal: incomeTotal,
-    byCategory: sorted,
+    expenseByCategory: sortedDesc(expenseByCategory),
+    incomeByCategory: sortedDesc(incomeByCategory),
+    entries: entries,
     buckets: buckets,
     missingRates: missingRates,
     prevExpenseTotal: prev?.expense,
     prevIncomeTotal: prev?.income,
   );
+}
+
+/// The entries of one category (of [kind]) in the report, newest first.
+List<ReportEntry> categoryEntries(
+  ReportData data,
+  String kind,
+  String categoryName,
+) => [
+  for (final e in data.entries)
+    if (e.tx.kind == kind && e.categoryName == categoryName) e,
+];
+
+/// One category's total in each of the report's buckets.
+List<double> categoryTrend(ReportData data, String kind, String categoryName) {
+  final totals = List<double>.filled(data.buckets.length, 0);
+  for (final e in categoryEntries(data, kind, categoryName)) {
+    for (var i = 0; i < data.buckets.length; i++) {
+      final b = data.buckets[i];
+      if (!e.tx.date.isBefore(b.from) && !e.tx.date.isAfter(b.to)) {
+        totals[i] += e.converted;
+        break;
+      }
+    }
+  }
+  return totals;
 }

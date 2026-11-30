@@ -1,10 +1,13 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
+import '../../data/database.dart';
 import '../../shared/currency.dart';
 import '../../shared/providers.dart';
 import '../../shared/widgets.dart';
+import '../quick_add/transaction_sheet.dart';
 import 'report_data.dart';
 
 /// CVD-validated categorical palette (fixed slot order — the ordering is the
@@ -43,6 +46,34 @@ class ReportsScreen extends ConsumerStatefulWidget {
 class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   ReportPeriod _period = ReportPeriod.month;
   DateTime _anchor = DateTime.now();
+  ReportView _view = ReportView.both;
+
+  /// Bumped to recompute after edits made from a category drill-down.
+  int _refresh = 0;
+
+  Future<ReportData> _load() => computeReport(
+    db: ref.read(databaseProvider),
+    ledgerId: ref.read(selectedLedgerProvider),
+    period: _period,
+    anchor: _anchor,
+    currency: ref.read(displayCurrencyProvider),
+  );
+
+  Future<void> _openCategory(ReportData data, String kind, String name) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => _CategoryDetailSheet(
+        initial: data,
+        reload: _load,
+        kind: kind,
+        categoryName: name,
+        currency: ref.read(displayCurrencyProvider),
+      ),
+    );
+    if (mounted) setState(() => _refresh++);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -121,6 +152,25 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                   ),
                 ],
               ),
+              SegmentedButton<ReportView>(
+                segments: const [
+                  ButtonSegment(
+                    value: ReportView.expenses,
+                    label: Text('Expenses'),
+                  ),
+                  ButtonSegment(
+                    value: ReportView.income,
+                    label: Text('Income'),
+                  ),
+                  ButtonSegment(value: ReportView.both, label: Text('Both')),
+                ],
+                selected: {_view},
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity(horizontal: -2, vertical: -3),
+                ),
+                onSelectionChanged: (s) => setState(() => _view = s.first),
+              ),
             ],
           ),
         ),
@@ -128,7 +178,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           child: FutureBuilder<ReportData>(
             // Recomputes when period/anchor/currency change; the key also
             // makes edits elsewhere refresh on tab switch.
-            key: ValueKey('$ledgerId-$_period-$_anchor-$currency'),
+            key: ValueKey('$ledgerId-$_period-$_anchor-$currency-$_refresh'),
             future: computeReport(
               db: db,
               ledgerId: ledgerId,
@@ -145,6 +195,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                 data: data,
                 currency: currency,
                 period: _period,
+                view: _view,
+                onCategoryTap: (kind, name) => _openCategory(data, kind, name),
               );
             },
           ),
@@ -159,11 +211,15 @@ class _ReportBody extends StatelessWidget {
     required this.data,
     required this.currency,
     required this.period,
+    required this.view,
+    required this.onCategoryTap,
   });
 
   final ReportData data;
   final Currency currency;
   final ReportPeriod period;
+  final ReportView view;
+  final void Function(String kind, String categoryName) onCategoryTap;
 
   /// Sub-periods that have started, so averages for the current period are
   /// not diluted by days/months/years that have not happened yet.
@@ -187,6 +243,30 @@ class _ReportBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = seriesColors(theme.brightness);
+    final isIncome = view == ReportView.income;
+    final categoryKind = isIncome ? TxKind.income : TxKind.expense;
+    final byCategory = isIncome
+        ? data.incomeByCategory
+        : data.expenseByCategory;
+    final categoryTotal = isIncome ? data.incomeTotal : data.expenseTotal;
+    final spentSeries = (
+      'Spent',
+      theme.colorScheme.primary,
+      [for (final b in data.buckets) b.expense],
+    );
+    final incomeSeries = (
+      'Income',
+      theme.colorScheme.tertiary,
+      [for (final b in data.buckets) b.income],
+    );
+    final series = switch (view) {
+      ReportView.expenses => [spentSeries],
+      ReportView.income => [incomeSeries],
+      ReportView.both =>
+        period == ReportPeriod.month
+            ? [spentSeries]
+            : [spentSeries, incomeSeries],
+    };
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -234,8 +314,8 @@ class _ReportBody extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          'Average spend '
-          '${formatMoney(data.expenseTotal / _elapsedUnits, currency, withCode: false)}'
+          '${isIncome ? 'Average income' : 'Average spend'} '
+          '${formatMoney(categoryTotal / _elapsedUnits, currency, withCode: false)}'
           ' per $_unitName',
           textAlign: TextAlign.center,
           style: theme.textTheme.bodySmall?.copyWith(
@@ -251,46 +331,55 @@ class _ReportBody extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 20),
-        SectionLabel(switch (period) {
-          ReportPeriod.month => 'Spending by day',
-          ReportPeriod.quarter || ReportPeriod.year => 'Cash flow by month',
-          ReportPeriod.all => 'Cash flow by year',
-        }),
+        SectionLabel(
+          series.length == 2
+              ? 'Cash flow by $_unitName'
+              : '${series.first.$1 == 'Income' ? 'Income' : 'Spending'} by $_unitName',
+        ),
         const SizedBox(height: 8),
-        if (period != ReportPeriod.month) ...[
-          _ChartLegend(
-            entries: [
-              ('Spent', theme.colorScheme.primary),
-              ('Income', theme.colorScheme.tertiary),
-            ],
-          ),
+        if (series.length > 1) ...[
+          _ChartLegend(entries: [for (final s in series) (s.$1, s.$2)]),
           const SizedBox(height: 8),
         ],
         SizedBox(
           height: 200,
           child: _BucketChart(
-            data: data,
+            labels: [for (final b in data.buckets) b.label],
+            series: series,
             currency: currency,
-            showIncome: period != ReportPeriod.month,
           ),
         ),
         const SizedBox(height: 24),
-        const SectionLabel('By category'),
+        SectionLabel(isIncome ? 'Income by category' : 'By category'),
         const SizedBox(height: 8),
-        if (data.byCategory.isEmpty)
+        if (byCategory.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
-              'No expenses in this period.',
+              isIncome
+                  ? 'No income in this period.'
+                  : 'No expenses in this period.',
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
           )
         else ...[
-          _CategoryDonut(data: data, currency: currency, colors: colors),
+          _CategoryDonut(
+            byCategory: byCategory,
+            total: categoryTotal,
+            centerLabel: isIncome ? 'EARNED' : 'SPENT',
+            currency: currency,
+            colors: colors,
+          ),
           const SizedBox(height: 12),
-          _CategoryList(data: data, currency: currency, colors: colors),
+          _CategoryList(
+            byCategory: byCategory,
+            total: categoryTotal,
+            currency: currency,
+            colors: colors,
+            onTap: (name) => onCategoryTap(categoryKind, name),
+          ),
         ],
         if (period != ReportPeriod.month) ...[
           const SizedBox(height: 24),
@@ -298,7 +387,7 @@ class _ReportBody extends StatelessWidget {
             period == ReportPeriod.all ? 'Yearly summary' : 'Monthly summary',
           ),
           const SizedBox(height: 8),
-          _SummaryTable(data: data, currency: currency),
+          _SummaryTable(data: data, currency: currency, view: view),
         ],
         const SizedBox(height: 24),
       ],
@@ -318,20 +407,24 @@ Color sliceColor(int rank, List<Color> colors, ColorScheme scheme) =>
 
 class _CategoryDonut extends StatelessWidget {
   const _CategoryDonut({
-    required this.data,
+    required this.byCategory,
+    required this.total,
+    required this.centerLabel,
     required this.currency,
     required this.colors,
   });
 
-  final ReportData data;
+  final List<MapEntry<String, double>> byCategory;
+  final double total;
+  final String centerLabel;
   final Currency currency;
   final List<Color> colors;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final top = data.byCategory.take(colors.length).toList();
-    final otherTotal = data.byCategory
+    final top = byCategory.take(colors.length).toList();
+    final otherTotal = byCategory
         .skip(colors.length)
         .fold(0.0, (sum, e) => sum + e.value);
 
@@ -370,7 +463,7 @@ class _CategoryDonut extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'SPENT',
+                  centerLabel,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                     letterSpacing: 0.6,
@@ -379,7 +472,7 @@ class _CategoryDonut extends StatelessWidget {
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
-                    formatMoney(data.expenseTotal, currency, withCode: false),
+                    formatMoney(total, currency, withCode: false),
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
@@ -397,85 +490,93 @@ class _CategoryDonut extends StatelessWidget {
 /// Ranked category rows: colour dot, name, share bar, percentage, amount.
 class _CategoryList extends StatelessWidget {
   const _CategoryList({
-    required this.data,
+    required this.byCategory,
+    required this.total,
     required this.currency,
     required this.colors,
+    required this.onTap,
   });
 
-  final ReportData data;
+  final List<MapEntry<String, double>> byCategory;
+  final double total;
   final Currency currency;
   final List<Color> colors;
+  final ValueChanged<String> onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final maxCategory = data.byCategory.first.value;
-    final total = data.expenseTotal;
+    final maxCategory = byCategory.first.value;
 
     return Column(
       children: [
-        for (var i = 0; i < data.byCategory.length; i++)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: i < colors.length
-                        ? sliceColor(i, colors, theme.colorScheme)
-                        : theme.colorScheme.outlineVariant,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 86,
-                  child: Text(
-                    data.byCategory[i].key,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                ),
-                Expanded(
-                  child: MagnitudeBar(
-                    fraction: maxCategory == 0
-                        ? 0
-                        : data.byCategory[i].value / maxCategory,
-                    color: i < colors.length
-                        ? sliceColor(i, colors, theme.colorScheme)
-                        : theme.colorScheme.outlineVariant,
-                  ),
-                ),
-                SizedBox(
-                  width: 40,
-                  child: Text(
-                    total == 0
-                        ? ''
-                        : '${(data.byCategory[i].value / total * 100).toStringAsFixed(0)}%',
-                    textAlign: TextAlign.right,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+        for (var i = 0; i < byCategory.length; i++)
+          InkWell(
+            key: ValueKey('report-category-${byCategory[i].key}'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => onTap(byCategory[i].key),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: i < colors.length
+                          ? sliceColor(i, colors, theme.colorScheme)
+                          : theme.colorScheme.outlineVariant,
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(
-                  width: 92,
-                  child: Text(
-                    formatMoney(
-                      data.byCategory[i].value,
-                      currency,
-                      withCode: false,
-                    ),
-                    textAlign: TextAlign.right,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 86,
+                    child: Text(
+                      byCategory[i].key,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium,
                     ),
                   ),
-                ),
-              ],
+                  Expanded(
+                    child: MagnitudeBar(
+                      fraction: maxCategory == 0
+                          ? 0
+                          : byCategory[i].value / maxCategory,
+                      color: i < colors.length
+                          ? sliceColor(i, colors, theme.colorScheme)
+                          : theme.colorScheme.outlineVariant,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 40,
+                    child: Text(
+                      total == 0
+                          ? ''
+                          : '${(byCategory[i].value / total * 100).toStringAsFixed(0)}%',
+                      textAlign: TextAlign.right,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 92,
+                    child: Text(
+                      formatMoney(
+                        byCategory[i].value,
+                        currency,
+                        withCode: false,
+                      ),
+                      textAlign: TextAlign.right,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
       ],
@@ -513,13 +614,18 @@ class _ChartLegend extends StatelessWidget {
   }
 }
 
-/// Spent / Income / Net per sub-period, with a totals-aware layout for the
-/// yearly (all-time) view.
+/// Spent / Income / Net per sub-period; the Expenses and Income views keep
+/// only their own column.
 class _SummaryTable extends StatelessWidget {
-  const _SummaryTable({required this.data, required this.currency});
+  const _SummaryTable({
+    required this.data,
+    required this.currency,
+    required this.view,
+  });
 
   final ReportData data;
   final Currency currency;
+  final ReportView view;
 
   @override
   Widget build(BuildContext context) {
@@ -527,6 +633,19 @@ class _SummaryTable extends StatelessWidget {
     TextStyle? netStyle(double net) => theme.textTheme.bodyMedium?.copyWith(
       fontWeight: FontWeight.w600,
       color: net >= 0 ? theme.colorScheme.tertiary : theme.colorScheme.error,
+    );
+    final showSpent = view != ReportView.income;
+    final showIncome = view != ReportView.expenses;
+    final showNet = view == ReportView.both;
+    Widget header(String text) => Text(
+      text,
+      textAlign: TextAlign.right,
+      style: theme.textTheme.labelLarge,
+    );
+    Widget amount(double v, {TextStyle? style}) => Text(
+      formatMoney(v, currency, withCode: false),
+      textAlign: TextAlign.right,
+      style: style,
     );
     return Card(
       margin: EdgeInsets.zero,
@@ -538,21 +657,9 @@ class _SummaryTable extends StatelessWidget {
             TableRow(
               children: [
                 const SizedBox(),
-                Text(
-                  'Spent',
-                  textAlign: TextAlign.right,
-                  style: theme.textTheme.labelLarge,
-                ),
-                Text(
-                  'Income',
-                  textAlign: TextAlign.right,
-                  style: theme.textTheme.labelLarge,
-                ),
-                Text(
-                  'Net',
-                  textAlign: TextAlign.right,
-                  style: theme.textTheme.labelLarge,
-                ),
+                if (showSpent) header('Spent'),
+                if (showIncome) header('Income'),
+                if (showNet) header('Net'),
               ],
             ),
             for (final b in data.buckets)
@@ -562,23 +669,13 @@ class _SummaryTable extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Text(b.label),
                   ),
-                  Text(
-                    formatMoney(b.expense, currency, withCode: false),
-                    textAlign: TextAlign.right,
-                  ),
-                  Text(
-                    formatMoney(b.income, currency, withCode: false),
-                    textAlign: TextAlign.right,
-                  ),
-                  Text(
-                    formatMoney(
+                  if (showSpent) amount(b.expense),
+                  if (showIncome) amount(b.income),
+                  if (showNet)
+                    amount(
                       b.income - b.expense,
-                      currency,
-                      withCode: false,
+                      style: netStyle(b.income - b.expense),
                     ),
-                    textAlign: TextAlign.right,
-                    style: netStyle(b.income - b.expense),
-                  ),
                 ],
               ),
           ],
@@ -655,24 +752,27 @@ class _StatCard extends StatelessWidget {
   }
 }
 
+/// One chart series: legend label, colour, and a value per bucket.
+typedef _Series = (String, Color, List<double>);
+
 class _BucketChart extends StatelessWidget {
   const _BucketChart({
-    required this.data,
+    required this.labels,
+    required this.series,
     required this.currency,
-    required this.showIncome,
   });
 
-  final ReportData data;
+  final List<String> labels;
+  final List<_Series> series;
   final Currency currency;
-  final bool showIncome;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final buckets = data.buckets;
-    if (buckets.isEmpty) return const SizedBox.shrink();
-    final many = buckets.length > 15;
-    final barWidth = showIncome ? (many ? 4.0 : 8.0) : (many ? 6.0 : 14.0);
+    if (labels.isEmpty) return const SizedBox.shrink();
+    final many = labels.length > 15;
+    final paired = series.length > 1;
+    final barWidth = paired ? (many ? 4.0 : 8.0) : (many ? 6.0 : 14.0);
     return BarChart(
       BarChartData(
         alignment: BarChartAlignment.spaceAround,
@@ -689,11 +789,9 @@ class _BucketChart extends StatelessWidget {
           touchTooltipData: BarTouchTooltipData(
             getTooltipColor: (_) => theme.colorScheme.inverseSurface,
             getTooltipItem: (group, groupIndex, rod, rodIndex) {
-              final series = showIncome
-                  ? (rodIndex == 0 ? 'Spent ' : 'Income ')
-                  : '';
+              final name = paired ? '${series[rodIndex].$1} ' : '';
               return BarTooltipItem(
-                '${buckets[group.x].label}\n$series${formatMoney(rod.toY, currency)}',
+                '${labels[group.x]}\n$name${formatMoney(rod.toY, currency)}',
                 TextStyle(color: theme.colorScheme.onInverseSurface),
               );
             },
@@ -709,14 +807,14 @@ class _BucketChart extends StatelessWidget {
               reservedSize: 24,
               getTitlesWidget: (value, meta) {
                 final i = value.toInt();
-                if (i < 0 || i >= buckets.length) {
+                if (i < 0 || i >= labels.length) {
                   return const SizedBox.shrink();
                 }
                 if (many && i % 5 != 0) return const SizedBox.shrink();
                 return Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(
-                    buckets[i].label,
+                    labels[i],
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -727,23 +825,15 @@ class _BucketChart extends StatelessWidget {
           ),
         ),
         barGroups: [
-          for (var i = 0; i < buckets.length; i++)
+          for (var i = 0; i < labels.length; i++)
             BarChartGroupData(
               x: i,
               barsSpace: 2,
               barRods: [
-                BarChartRodData(
-                  toY: buckets[i].expense,
-                  color: theme.colorScheme.primary,
-                  width: barWidth,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(4),
-                  ),
-                ),
-                if (showIncome)
+                for (final (_, color, values) in series)
                   BarChartRodData(
-                    toY: buckets[i].income,
-                    color: theme.colorScheme.tertiary,
+                    toY: values[i],
+                    color: color,
                     width: barWidth,
                     borderRadius: const BorderRadius.vertical(
                       top: Radius.circular(4),
@@ -752,6 +842,138 @@ class _BucketChart extends StatelessWidget {
               ],
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Drill-down for one category: its total, trend across the period's
+/// buckets, and the transactions behind it (tap one to edit).
+class _CategoryDetailSheet extends ConsumerStatefulWidget {
+  const _CategoryDetailSheet({
+    required this.initial,
+    required this.reload,
+    required this.kind,
+    required this.categoryName,
+    required this.currency,
+  });
+
+  final ReportData initial;
+  final Future<ReportData> Function() reload;
+  final String kind;
+  final String categoryName;
+  final Currency currency;
+
+  @override
+  ConsumerState<_CategoryDetailSheet> createState() =>
+      _CategoryDetailSheetState();
+}
+
+class _CategoryDetailSheetState extends ConsumerState<_CategoryDetailSheet> {
+  late ReportData _data = widget.initial;
+
+  Future<void> _edit(Transaction tx) async {
+    await showTransactionSheet(context, ref, tx: tx);
+    final fresh = await widget.reload();
+    if (mounted) setState(() => _data = fresh);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final currency = widget.currency;
+    final isIncome = widget.kind == TxKind.income;
+    final color = isIncome
+        ? theme.colorScheme.tertiary
+        : theme.colorScheme.primary;
+    final entries = categoryEntries(_data, widget.kind, widget.categoryName);
+    final trend = categoryTrend(_data, widget.kind, widget.categoryName);
+    final total = entries.fold(0.0, (sum, e) => sum + e.converted);
+    final kindTotal = isIncome ? _data.incomeTotal : _data.expenseTotal;
+    final accounts = ref.watch(everyLedgerAccountsProvider).value ?? [];
+    final accountById = {for (final a in accounts) a.id: a};
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.85,
+      ),
+      child: SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          children: [
+            Text(
+              widget.categoryName,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${formatMoney(total, currency)}'
+              '${kindTotal > 0 ? ' · ${(total / kindTotal * 100).toStringAsFixed(0)}% of ${isIncome ? 'income' : 'spending'}' : ''}'
+              ' · ${entries.length} transaction${entries.length == 1 ? '' : 's'}',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (trend.length > 1) ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 140,
+                child: _BucketChart(
+                  labels: [for (final b in _data.buckets) b.label],
+                  series: [(widget.categoryName, color, trend)],
+                  currency: currency,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            if (entries.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  'No transactions left in this category.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            for (final e in entries)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  e.tx.note?.isNotEmpty == true
+                      ? e.tx.note!
+                      : accountById[e.tx.accountId]?.name ?? '?',
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  [
+                    DateFormat('d MMM yyyy').format(e.tx.date),
+                    if (e.tx.note?.isNotEmpty == true)
+                      accountById[e.tx.accountId]?.name ?? '?',
+                  ].join(' · '),
+                ),
+                trailing: Text(
+                  formatMoney(
+                    e.tx.amount,
+                    CurrencyX.fromCode(
+                      accountById[e.tx.accountId]?.currency ?? 'UGX',
+                    ),
+                  ),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: isIncome
+                        ? theme.colorScheme.tertiary
+                        : theme.colorScheme.error,
+                  ),
+                ),
+                onTap: () => _edit(e.tx),
+              ),
+          ],
+        ),
       ),
     );
   }
